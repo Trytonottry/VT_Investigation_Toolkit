@@ -37,8 +37,39 @@ def build_case_summary(case_id, eml=None, vt=None, osint_artifacts=None):
             if stats:
                 findings.append({"severity": "info", "title": f"VirusTotal: {value}",
                     "detail": f"malicious={stats.get('malicious', 0)}, suspicious={stats.get('suspicious', 0)}, undetected={stats.get('undetected', 0)}"})
+    relation_stats = {"successful": 0, "failed": 0}
+    for relation in vt.get("relations", []):
+        rel_name = relation.get("relation", "unknown")
+        if relation.get("error"):
+            relation_stats["failed"] += 1
+            findings.append({"severity": "unknown", "title": f"VirusTotal relation unavailable: {rel_name}",
+                             "detail": relation["error"]})
+            continue
+        relation_stats["successful"] += 1
+        data = relation.get("response", {}).get("data", [])
+        if isinstance(data, dict):
+            data = [data]
+        for entry in data if isinstance(data, list) else []:
+            if not isinstance(entry, dict):
+                continue
+            value = entry.get("id")
+            kind = entry.get("type")
+            if not value:
+                continue
+            if kind in ("domain", "domains"):
+                iocs["domains"].append(value)
+            elif kind in ("ip_address", "ip_addresses"):
+                iocs["ipv4_addresses"].append(value)
+            elif kind == "url":
+                iocs["urls"].append(value)
+            elif kind == "file" and len(value) == 64:
+                iocs["sha256"].append(value)
     if vt:
-        sources.append({"type": "virustotal", "created_at": vt.get("created_at")})
+        sources.append({"type": "virustotal", "created_at": vt.get("created_at"),
+                        "relations": relation_stats})
+        if relation_stats["failed"]:
+            findings.append({"severity": "unknown", "title": "VirusTotal relationship coverage incomplete",
+                             "detail": f"Успешно: {relation_stats['successful']}; ошибок: {relation_stats['failed']}. Ошибки не означают отсутствие связей."})
 
     for artifact in osint_artifacts:
         sources.append({"type": artifact.get("type", "osint"), "name": artifact.get("name")})
