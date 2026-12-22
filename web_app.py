@@ -17,7 +17,7 @@ from case_database import (
     get_case_report, get_cross_case_overlaps, list_cases, save_case_report,
 )
 
-MAX_REQUEST_BYTES = 25 * 1024 * 1024
+MAX_REQUEST_BYTES = 28 * 1024 * 1024
 
 LOG = logging.getLogger("vtit.web")
 
@@ -153,6 +153,7 @@ class Handler(BaseHTTPRequestHandler):
                 if len(raw_eml) > 20 * 1024 * 1024:
                     return self._json({"error": "original EML exceeds 20 MiB"}, 413)
             result = save_case_report(payload["report"], raw_eml_bytes=raw_eml)
+            result.pop("database", None)
             return self._json(result, 201 if not result.get("already_saved") else 200)
         except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
             return self._json({"error": str(exc)}, 400)
