@@ -8,13 +8,15 @@ import base64
 import re
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import requests
 from PyQt6.QtCore import QThread, pyqtSignal, Qt
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QLineEdit, QPushButton, QTextEdit, QTableWidget, QTableWidgetItem,
-    QFileDialog, QMessageBox, QTabWidget, QSplitter, QComboBox, QProgressBar
+    QFileDialog, QMessageBox, QTabWidget, QSplitter, QComboBox, QProgressBar,
+    QCheckBox
 )
 
 API_BASE = "https://www.virustotal.com/api/v3"
@@ -22,21 +24,46 @@ CONFIG_PATH = Path.home() / ".vt_investigation_toolkit.json"
 OUTPUT_DIR = Path.home() / "VT_Investigation_Reports"
 
 
-def load_api_key():
+def load_config():
     if CONFIG_PATH.exists():
         try:
-            return json.loads(CONFIG_PATH.read_text(encoding="utf-8")).get("api_key", "")
-        except Exception:
-            return ""
-    return ""
+            data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (OSError, json.JSONDecodeError):
+            return {}
+    return {}
 
 
-def save_api_key(key):
-    CONFIG_PATH.write_text(json.dumps({"api_key": key}, ensure_ascii=False, indent=2), encoding="utf-8")
+def load_api_key():
+    return str(load_config().get("api_key", ""))
+
+
+def save_settings(api_key, proxy_enabled, proxy_url):
+    config = load_config()
+    config.update({"api_key": api_key, "proxy_enabled": bool(proxy_enabled), "proxy_url": proxy_url.strip()})
+    CONFIG_PATH.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
     try:
         os.chmod(CONFIG_PATH, 0o600)
     except OSError:
         pass
+
+
+def validate_proxy_url(proxy_url):
+    value = proxy_url.strip()
+    if not value:
+        raise ValueError("Укажите адрес прокси.")
+    try:
+        parsed = urlsplit(value)
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"Некорректный адрес прокси: {exc}") from exc
+    if parsed.scheme.lower() not in {"http", "https", "socks5", "socks5h"}:
+        raise ValueError("Поддерживаются схемы http://, https://, socks5:// и socks5h://.")
+    if not parsed.hostname or not port:
+        raise ValueError("В адресе прокси должны быть указаны хост и порт.")
+    if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+        raise ValueError("Адрес прокси не должен содержать путь, query или fragment.")
+    return value
 
 
 def url_id(url):
@@ -44,12 +71,15 @@ def url_id(url):
 
 
 class VTClient:
-    def __init__(self, api_key):
+    def __init__(self, api_key, proxy_url=None):
         self.session = requests.Session()
         self.session.headers.update({"x-apikey": api_key, "accept": "application/json"})
+        if proxy_url:
+            proxy_url = validate_proxy_url(proxy_url)
+            self.session.proxies.update({"http": proxy_url, "https": proxy_url})
 
     def get(self, endpoint, params=None):
-        response = self.session.get(API_BASE + endpoint, params=params, timeout=40)
+        response = self.session.get(API_BASE + endpoint, params=params, timeout=(15, 40))
         if response.status_code == 429:
             raise RuntimeError("VirusTotal: превышен лимит запросов (HTTP 429). Подождите и повторите.")
         if response.status_code == 401:
@@ -79,15 +109,16 @@ class Worker(QThread):
     error = pyqtSignal(str)
     finished_all = pyqtSignal()
 
-    def __init__(self, api_key, indicators, relations):
+    def __init__(self, api_key, indicators, relations, proxy_url=None):
         super().__init__()
         self.api_key = api_key
         self.indicators = indicators
         self.relations = relations
+        self.proxy_url = proxy_url
         self.cancelled = False
 
     def run(self):
-        client = VTClient(self.api_key)
+        client = VTClient(self.api_key, self.proxy_url)
         results = {"created_at": datetime.now(timezone.utc).isoformat(), "objects": [], "relations": []}
         total = len(self.indicators) * (1 + len(self.relations))
         done = 0
@@ -129,6 +160,7 @@ class MainWindow(QMainWindow):
         self.resize(1120, 760)
         self.last_results = None
         self.worker = None
+        config = load_config()
 
         root = QWidget()
         self.setCentralWidget(root)
@@ -136,14 +168,28 @@ class MainWindow(QMainWindow):
 
         top = QHBoxLayout()
         top.addWidget(QLabel("VirusTotal API key:"))
-        self.key_edit = QLineEdit(load_api_key())
+        self.key_edit = QLineEdit(str(config.get("api_key", "")))
         self.key_edit.setEchoMode(QLineEdit.EchoMode.Password)
         self.key_edit.setPlaceholderText("Вставьте API-ключ (не отправляйте его в чат)")
         top.addWidget(self.key_edit, 1)
-        save_btn = QPushButton("Сохранить ключ локально")
+        save_btn = QPushButton("Сохранить настройки")
         save_btn.clicked.connect(self.save_key)
         top.addWidget(save_btn)
         layout.addLayout(top)
+
+        proxy_row = QHBoxLayout()
+        self.proxy_enabled = QCheckBox("Использовать прокси")
+        self.proxy_enabled.setChecked(bool(config.get("proxy_enabled", False)))
+        proxy_row.addWidget(self.proxy_enabled)
+        proxy_row.addWidget(QLabel("Адрес:"))
+        self.proxy_edit = QLineEdit(str(config.get("proxy_url", "socks5h://127.0.0.1:2080")))
+        self.proxy_edit.setPlaceholderText("socks5h://127.0.0.1:2080")
+        proxy_row.addWidget(self.proxy_edit, 1)
+        layout.addLayout(proxy_row)
+        proxy_hint = QLabel("Поддерживаются HTTP(S), SOCKS5 и SOCKS5h. Для DNS через прокси используйте socks5h://.")
+        proxy_hint.setWordWrap(True)
+        proxy_hint.setStyleSheet("color: #b0b0b0; padding-left: 4px;")
+        layout.addWidget(proxy_hint)
 
         self.tabs = QTabWidget()
         layout.addWidget(self.tabs)
@@ -222,8 +268,13 @@ class MainWindow(QMainWindow):
         if not key:
             QMessageBox.warning(self, "Нет ключа", "Введите API-ключ.")
             return
-        save_api_key(key)
-        QMessageBox.information(self, "Сохранено", f"Ключ сохранён локально: {CONFIG_PATH}")
+        try:
+            proxy_url = validate_proxy_url(self.proxy_edit.text()) if self.proxy_enabled.isChecked() else self.proxy_edit.text().strip()
+            save_settings(key, self.proxy_enabled.isChecked(), proxy_url)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Некорректный прокси", str(exc))
+            return
+        QMessageBox.information(self, "Сохранено", f"Настройки сохранены локально: {CONFIG_PATH}")
 
     def parse_indicators(self):
         items = []
@@ -252,12 +303,24 @@ class MainWindow(QMainWindow):
         if not key:
             QMessageBox.warning(self, "Нет API-ключа", "Введите API-ключ VirusTotal.")
             return
+        proxy_url = None
+        if self.proxy_enabled.isChecked():
+            try:
+                proxy_url = validate_proxy_url(self.proxy_edit.text())
+            except ValueError as exc:
+                QMessageBox.warning(self, "Некорректный прокси", str(exc))
+                return
         indicators = self.parse_indicators()
         if not indicators:
             QMessageBox.warning(self, "Нет индикаторов", "Добавьте хотя бы один IP, домен, URL или SHA-256.")
             return
         relations = [rel for rel, cb in self.relation_checks.items() if cb.currentText() == "Да"]
-        self.worker = Worker(key, indicators, relations)
+        try:
+            save_settings(key, self.proxy_enabled.isChecked(), proxy_url or self.proxy_edit.text().strip())
+        except OSError as exc:
+            QMessageBox.warning(self, "Ошибка сохранения", f"Не удалось сохранить настройки: {exc}")
+            return
+        self.worker = Worker(key, indicators, relations, proxy_url)
         self.worker.progress.connect(self.on_progress)
         self.worker.result.connect(self.on_result)
         self.worker.error.connect(lambda msg: QMessageBox.critical(self, "Ошибка API", msg))
