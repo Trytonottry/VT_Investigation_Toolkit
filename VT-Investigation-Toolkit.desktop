@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=VT Investigation Toolkit
+Comment=VirusTotal OSINT investigation tool
+Exec=sh -c 'cd "$HOME/VT_Investigation_Toolkit" && ./run_debian.sh'
+Icon=security-high
+Terminal=false
+Categories=Network;Security;
