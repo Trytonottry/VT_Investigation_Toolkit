@@ -5,6 +5,8 @@ from pathlib import Path
 from eml_analyzer import analyze_eml
 from case_summary import build_case_summary, render_markdown
 from network_intel import _normal_domain, _provider, _valid_ip
+from case_database import save_case_report, get_case_overview
+import sqlite3
 
 
 SAMPLE = b"""From: Notice <info@example.test>
@@ -55,6 +57,70 @@ class NetworkIntelTests(unittest.TestCase):
         self.assertIn("192.0.2.10", report["iocs"]["ipv4_addresses"])
         self.assertIn("AS64500", markdown)
         self.assertEqual(report["network_intelligence"], network)
+
+
+class CaseDatabaseTests(unittest.TestCase):
+    def test_persists_report_entities_relations_and_revisions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "cases.sqlite3"
+            report = {
+                "case_id": "IR-DB-TEST",
+                "generated_at": "2026-12-22T10:00:00Z",
+                "iocs": {"domains": ["phish.example"], "urls": ["https://phish.example/login"],
+                         "ipv4_addresses": ["192.0.2.10"], "sha256": [], "email_addresses": []},
+                "timeline": [], "findings": [],
+                "evidence": {
+                    "eml": {"source": {"filename": "sample.eml", "sha256": "a" * 64},
+                            "message": {"message_id": "<m1@example>"},
+                            "addresses": {}, "received_chain": [], "attachments": [],
+                            "urls": ["https://phish.example/login"], "domains": ["phish.example"],
+                            "ipv4_addresses": []},
+                    "virustotal": {"created_at": "2026-12-22T10:00:00Z",
+                                   "objects": [{"kind": "domains", "value": "phish.example",
+                                                "response": {"data": {"attributes": {
+                                                    "last_analysis_stats": {"malicious": 4}}}}}],
+                                   "relations": [{"kind": "domains", "value": "phish.example",
+                                                  "relation": "resolutions",
+                                                  "response": {"data": [{"type": "ip_address", "id": "192.0.2.10"}]}}]},
+                    "osint_artifacts": []
+                },
+                "network_intelligence": {
+                    "collected_at": "2026-12-22T10:00:00Z",
+                    "domains": [{"domain": "phish.example",
+                                 "dns": {"A": {"answers": [{"data": "192.0.2.10", "ttl": 300}]},
+                                         "NS": {"answers": [{"data": "ns1.example.net"}]}},
+                                 "rdap": {"registrar": "Example Registrar", "nameservers": ["ns1.example.net"]}}],
+                    "ips": [{"ip": "192.0.2.10", "ptr": ["host.example.net"],
+                             "ripe_stat": {"prefix": "192.0.2.0/24", "asns": [64500]},
+                             "asn_details": [{"asn": 64500, "holder": "Example Network"}]}]
+                }
+            }
+            first = save_case_report(report, db_path)
+            duplicate = save_case_report(report, db_path)
+            self.assertEqual(first["revision"], 1)
+            self.assertFalse(first["already_saved"])
+            self.assertTrue(duplicate["already_saved"])
+            changed = dict(report)
+            changed["generated_at"] = "2026-12-22T11:00:00Z"
+            second = save_case_report(changed, db_path)
+            self.assertEqual(second["revision"], 2)
+
+            overview = get_case_overview("IR-DB-TEST", db_path)
+            self.assertEqual(overview["counts"]["report_snapshots"], 2)
+            self.assertGreaterEqual(overview["counts"]["entity_relations"], 5)
+            self.assertGreaterEqual(overview["counts"]["observations"], 2)
+            conn = sqlite3.connect(db_path)
+            try:
+                relations = {row[0] for row in conn.execute(
+                    "SELECT DISTINCT relation_type FROM entity_relations")}
+                self.assertIn("dns_resolves_to", relations)
+                self.assertIn("origin_asn", relations)
+                self.assertIn("virustotal:resolutions", relations)
+                self.assertIn("url_host_domain", relations)
+                self.assertGreater(conn.execute("SELECT COUNT(*) FROM artifacts").fetchone()[0], 0)
+                self.assertGreater(conn.execute("SELECT COUNT(*) FROM report_snapshots").fetchone()[0], 1)
+            finally:
+                conn.close()
 
 
 class EMLAnalyzerTests(unittest.TestCase):
