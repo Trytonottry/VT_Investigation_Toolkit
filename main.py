@@ -10,6 +10,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from eml_analyzer import analyze_eml
+from case_summary import build_case_summary, render_markdown, load_json_artifact
+
 import requests
 from PyQt6.QtCore import QThread, pyqtSignal, Qt
 from PyQt6.QtWidgets import (
@@ -159,6 +162,9 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("VT Investigation Toolkit")
         self.resize(1120, 760)
         self.last_results = None
+        self.eml_results = None
+        self.osint_artifacts = []
+        self.case_summary = None
         self.worker = None
         config = load_config()
 
@@ -252,6 +258,35 @@ class MainWindow(QMainWindow):
         results_layout.addWidget(self.details, 1)
         self.tabs.addTab(results_tab, "Результаты")
 
+        # Offline email analysis and consolidated case reporting.
+        case_tab = QWidget()
+        case_layout = QVBoxLayout(case_tab)
+        case_buttons = QHBoxLayout()
+        eml_btn = QPushButton("Открыть EML и проанализировать")
+        eml_btn.clicked.connect(self.open_eml)
+        case_buttons.addWidget(eml_btn)
+        import_artifact_btn = QPushButton("Добавить JSON-артефакт")
+        import_artifact_btn.clicked.connect(self.import_osint_artifact)
+        case_buttons.addWidget(import_artifact_btn)
+        summary_btn = QPushButton("Сформировать сводку")
+        summary_btn.clicked.connect(self.build_summary)
+        case_buttons.addWidget(summary_btn)
+        export_summary_json_btn = QPushButton("Экспорт сводки JSON")
+        export_summary_json_btn.clicked.connect(self.export_summary_json)
+        case_buttons.addWidget(export_summary_json_btn)
+        export_summary_md_btn = QPushButton("Экспорт сводки Markdown")
+        export_summary_md_btn.clicked.connect(self.export_summary_markdown)
+        case_buttons.addWidget(export_summary_md_btn)
+        case_layout.addLayout(case_buttons)
+        self.case_status = QLabel("EML анализируется локально. URL не открываются, DNS-запросы не выполняются.")
+        self.case_status.setWordWrap(True)
+        case_layout.addWidget(self.case_status)
+        self.case_details = QTextEdit()
+        self.case_details.setReadOnly(True)
+        self.case_details.setPlaceholderText("Здесь появятся результаты анализа EML и сводка расследования.")
+        case_layout.addWidget(self.case_details, 1)
+        self.tabs.addTab(case_tab, "EML / Сводка")
+
         self.log = QTextEdit()
         self.log.setReadOnly(True)
         self.tabs.addTab(self.log, "Журнал")
@@ -262,6 +297,85 @@ class MainWindow(QMainWindow):
         layout.addWidget(disclaimer)
 
         self.table.itemSelectionChanged.connect(self.show_selected)
+
+    def open_eml(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Выбрать оригинал письма", "", "Email files (*.eml *.mime);;All files (*)"
+        )
+        if not path:
+            return
+        try:
+            self.eml_results = analyze_eml(path)
+            self.case_details.setPlainText(json.dumps(self.eml_results, ensure_ascii=False, indent=2))
+            self.case_status.setText(
+                f"EML разобран локально: {self.eml_results['source']['filename']} "
+                f"({self.eml_results['source']['size']} bytes). "
+                f"SHA-256: {self.eml_results['source']['sha256']}"
+            )
+            self.log.append(f"Локальный анализ EML: {path}")
+            self.tabs.setCurrentIndex(self.tabs.count() - 2)
+        except Exception as exc:
+            QMessageBox.critical(self, "Ошибка анализа EML", str(exc))
+
+    def import_osint_artifact(self):
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, "Добавить JSON-артефакты OSINT", "", "JSON (*.json)"
+        )
+        if not paths:
+            return
+        added = 0
+        for path in paths:
+            try:
+                artifact = load_json_artifact(path)
+                artifact.setdefault("name", Path(path).name)
+                artifact.setdefault("type", "osint")
+                self.osint_artifacts.append(artifact)
+                added += 1
+            except Exception as exc:
+                QMessageBox.warning(self, "Ошибка JSON", f"{path}: {exc}")
+        self.case_status.setText(
+            f"Загружено OSINT JSON-артефактов: {len(self.osint_artifacts)} (добавлено сейчас: {added})."
+        )
+        self.log.append(f"Импорт JSON-артефактов: {added}")
+
+    def build_summary(self):
+        if not self.eml_results and not self.last_results and not self.osint_artifacts:
+            QMessageBox.information(self, "Нет данных", "Сначала проанализируйте EML, выполните VT-анализ или импортируйте JSON-артефакты.")
+            return
+        self.case_summary = build_case_summary(
+            "IR-2026-001", self.eml_results, self.last_results, self.osint_artifacts
+        )
+        self.case_details.setPlainText(render_markdown(self.case_summary))
+        self.case_status.setText(
+            "Промежуточная сводка сформирована. Автоматические совпадения IOC не являются атрибуцией."
+        )
+        self.log.append("Сформирована промежуточная сводка расследования IR-2026-001.")
+
+    def export_summary_json(self):
+        if not self.case_summary:
+            self.build_summary()
+        if not self.case_summary:
+            return
+        OUTPUT_DIR.mkdir(exist_ok=True)
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Сохранить сводку JSON", str(OUTPUT_DIR / "IR-2026-001-summary.json"), "JSON (*.json)"
+        )
+        if path:
+            Path(path).write_text(json.dumps(self.case_summary, ensure_ascii=False, indent=2), encoding="utf-8")
+            QMessageBox.information(self, "Экспорт", f"Сохранено: {path}")
+
+    def export_summary_markdown(self):
+        if not self.case_summary:
+            self.build_summary()
+        if not self.case_summary:
+            return
+        OUTPUT_DIR.mkdir(exist_ok=True)
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Сохранить сводку Markdown", str(OUTPUT_DIR / "IR-2026-001-summary.md"), "Markdown (*.md)"
+        )
+        if path:
+            Path(path).write_text(render_markdown(self.case_summary), encoding="utf-8")
+            QMessageBox.information(self, "Экспорт", f"Сохранено: {path}")
 
     def save_key(self):
         key = self.key_edit.text().strip()
