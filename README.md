@@ -118,12 +118,7 @@ API key и настройки прокси хранятся в `~/.vt_investigat
 
 ## SQLite: база расследований и граф связей
 
-Результаты можно сохранять локально кнопкой **«Сохранить в БД»** на вкладке «EML / Сводка». Отдельный сервер БД и дополнительные Python-пакеты не нужны: используется SQLite из стандартной библиотеки Python.
-
-По умолчанию база находится здесь:
-
-- Linux: `~/.local/share/VT Investigation Toolkit/investigations.sqlite3`
-- Windows: `%LOCALAPPDATA%/VT Investigation Toolkit/investigations.sqlite3`
+Результаты сохраняются на **центральном Investigation Server** кнопкой **«Передать на сервер»** (кнопка пока может отображаться как «Сохранить в БД») на вкладке «EML / Сводка». Desktop не подключается к SQLite и не хранит копию серверной БД. Сервер использует SQLite из стандартной библиотеки Python; файл БД находится только на сервере.
 
 Схема нормализована и хранит:
 
@@ -137,7 +132,7 @@ API key и настройки прокси хранятся в `~/.vt_investigat
 
 Примеры типов связей: `url_host_domain`, `email_domain`, `dns_resolves_to`, `dns_uses_nameserver`, `uses_dns_provider` (эвристическая связь с confidence=`inferred`), `registered_with`, `origin_asn`, `announced_by`, `reverse_dns_ptr`, `virustotal:resolutions`.
 
-Повторное сохранение идентичного отчёта идемпотентно. Изменённый отчёт создаёт следующую ревизию, предыдущая сохраняется. Включены внешние ключи, WAL и индексы. Каталог БД на POSIX-системах создаётся с правами `0700`, файл БД — `0600`; исходный EML не сохраняется в BLOB, если его SHA-256 не совпадает с результатом локального анализа. Кнопка **«Состояние БД»** показывает число ревизий, артефактов, сущностей, связей и наблюдений. Кнопка **«Граф связей»** открывает интерактивный граф выбранного расследования: узлы можно выбирать для просмотра отношений, confidence и исходных артефактов. Связи `inferred` отображаются пунктиром и отдельным цветом, чтобы не смешивать эвристики с наблюдаемыми фактами. Граф строится непосредственно из SQLite и не требует отдельного графового движка или дополнительных зависимостей.
+Повторное сохранение идентичного отчёта идемпотентно. Изменённый отчёт создаёт следующую ревизию, предыдущая сохраняется. Включены внешние ключи, WAL и индексы. Каталог БД на POSIX-системах создаётся с правами `0700`, файл БД — `0600`; исходный EML не сохраняется в BLOB, если его SHA-256 не совпадает с результатом локального анализа. Кнопка **«Состояние БД»** запрашивает сервер и показывает число ревизий, артефактов, сущностей, связей и наблюдений. Кнопка **«Граф связей»** загружает граф через API и открывает его в desktop-клиенте: узлы можно выбирать для просмотра отношений, confidence и исходных артефактов. Связи `inferred` отображаются пунктиром и отдельным цветом, чтобы не смешивать эвристики с наблюдаемыми фактами. Граф строится непосредственно из SQLite и не требует отдельного графового движка или дополнительных зависимостей.
 
 ## Passive Network Intelligence и центральный отчёт
 
@@ -164,14 +159,14 @@ API key и настройки прокси хранятся в `~/.vt_investigat
 
 ## Web console (server mode)
 
-The repository includes a separate, read-only web console. It reuses the same SQLite evidence store as the desktop application and does not require PostgreSQL, Redis, Docker, FastAPI or any additional Python package. Features:
+The repository includes the central server process and web console. It owns the SQLite evidence store; desktop clients communicate with it over the authenticated HTTP API. The service does not require PostgreSQL, Redis, Docker, FastAPI or any additional Python package. Features:
 
 - case list with snapshot, artifact, entity and relation counts;
 - interactive SVG evidence graph with node details and provenance;
 - latest central report IOC and findings view;
 - cross-case entity overlap search (normalized entity shared by at least two cases);
 - HTTP Basic authentication; all UI/API routes except `/healthz` require credentials;
-- read-only HTTP API; no web endpoint can modify or delete evidence.
+- authenticated report-ingestion API; report snapshots are append-only and idempotent.
 
 ### Debian deployment
 
@@ -205,7 +200,7 @@ investigations.example.net {
 
 ### Database location and migration
 
-The server database is configured with `VT_INVESTIGATION_DB`, defaulting in the example to `/var/lib/vt-investigation-toolkit/investigations.sqlite3`. The desktop application can use the same override when running on the same host. For a database currently stored on another machine, transfer a consistent SQLite backup to the server; do not share a live SQLite database over NFS/SMB. Before copying a database from a running desktop app, use SQLite's backup API or stop the app and checkpoint WAL:
+The server database is configured with `VT_INVESTIGATION_DB`, defaulting in the example to `/var/lib/vt-investigation-toolkit/investigations.sqlite3`. Desktop clients must never point this variable at a remote share or open the database file directly. All access goes through the HTTPS API. For a database currently stored on a workstation, transfer a consistent SQLite backup to the server; do not share a live SQLite database over NFS/SMB. Before copying a database from a running desktop app, use SQLite's backup API or stop the app and checkpoint WAL:
 
 ```sh
 sqlite3 /path/to/investigations.sqlite3 'PRAGMA wal_checkpoint(FULL);'
@@ -232,3 +227,29 @@ Run the tests with:
 ```sh
 python -m unittest discover -s tests -v
 ```
+
+
+### Desktop client configuration
+
+On the desktop client, configure the three **Investigation Server** fields at the top of the window:
+
+- Server URL, for example `https://investigations.example.net`;
+- username;
+- password.
+
+Click **«Сохранить настройки»**. The client stores these values in `~/.vt_investigation_toolkit.json` with POSIX mode `0600`. The server credentials are stored locally in that protected configuration file; use a dedicated account/password and do not reuse the VirusTotal API key. Remote HTTP is rejected by the client; remote connections require HTTPS.
+
+The desktop performs EML parsing, VirusTotal lookups and passive network enrichment locally. When **«Сохранить в БД»** is clicked, it sends the central JSON report and (if loaded) original EML bytes to `POST /api/cases`. The server verifies the EML SHA-256 against the parser's source hash before persisting the original message. The server responds with the case ID, revision and idempotency status.
+
+The API currently exposes:
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | `/api/cases` | List cases and aggregate counts |
+| POST | `/api/cases` | Import report and optional original EML |
+| GET | `/api/cases/{case_id}` | Case overview |
+| GET | `/api/cases/{case_id}/graph` | Case-scoped evidence graph |
+| GET | `/api/cases/{case_id}/report` | Latest report snapshot |
+| GET | `/api/overlaps` | IOC intersections across cases |
+
+All API routes require HTTP Basic authentication over HTTPS. Upload requests are limited to 28 MiB; original EML is limited to 20 MiB. The web UI and desktop client use the same server-side API and the same SQLite database. The web interface has no direct database access from the browser.
