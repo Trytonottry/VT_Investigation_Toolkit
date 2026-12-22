@@ -185,6 +185,7 @@ class MainWindow(QMainWindow):
         self.resize(1120, 760)
         self.last_results = None
         self.eml_results = None
+        self.eml_path = None
         self.osint_artifacts = []
         self.network_results = None
         self.network_worker = None
@@ -339,6 +340,7 @@ class MainWindow(QMainWindow):
             return
         try:
             self.eml_results = analyze_eml(path)
+            self.eml_path = path
             self.case_details.setPlainText(json.dumps(self.eml_results, ensure_ascii=False, indent=2))
             self.case_status.setText(
                 f"EML разобран локально: {self.eml_results['source']['filename']} "
@@ -482,7 +484,7 @@ class MainWindow(QMainWindow):
         if not self.case_summary:
             return
         try:
-            result = save_case_report(self.case_summary)
+            result = save_case_report(self.case_summary, raw_eml_path=self.eml_path)
             status = "уже сохранён (дубликат снимка)" if result.get("already_saved") else "сохранён"
             self.case_status.setText(
                 f"Отчёт {result['case_id']} {status}. Ревизия: {result['revision']}. "
