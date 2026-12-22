@@ -4,6 +4,7 @@ from pathlib import Path
 
 from eml_analyzer import analyze_eml
 from case_summary import build_case_summary, render_markdown
+from network_intel import _normal_domain, _provider, _valid_ip
 
 
 SAMPLE = b"""From: Notice <info@example.test>
@@ -19,6 +20,41 @@ Content-Type: text/plain; charset=utf-8
 
 Please visit https://phish.example.test/login
 """
+
+
+class NetworkIntelTests(unittest.TestCase):
+    def test_normalizes_domain_and_ip(self):
+        self.assertEqual(_normal_domain("Example.COM."), "example.com")
+        self.assertIsNone(_normal_domain("https://example.com/path"))
+        self.assertEqual(_valid_ip("95.163.244.138"), "95.163.244.138")
+        self.assertIsNone(_valid_ip("999.999.999.999"))
+
+    def test_dns_provider_hint(self):
+        self.assertEqual(_provider(["ns1.reg.ru", "ns2.reg.ru"]), "REG.RU")
+        self.assertEqual(_provider(["davina.ns.cloudflare.com"]), "Cloudflare")
+        self.assertIsNone(_provider([]))
+
+    def test_network_data_in_central_report(self):
+        network = {
+            "collected_at": "2026-12-22T10:00:00Z",
+            "sources": ["Google DNS-over-HTTPS", "RDAP", "RIPEstat"],
+            "domains": [{
+                "domain": "example.com",
+                "dns_provider_hint": "Cloudflare",
+                "dns": {"A": {"answers": [{"data": "192.0.2.10"}]}},
+                "rdap": {"registrar": "Example Registrar", "registration": "2026-12-20T00:00:00Z",
+                         "nameservers": ["ns1.example.net"]},
+                "errors": []
+            }],
+            "ips": [{"ip": "192.0.2.10", "ripe_stat": {"prefix": "192.0.2.0/24", "asns": [64500]},
+                     "asn_details": [{"asn": 64500, "holder": "Example Network"}]}],
+            "errors": []
+        }
+        report = build_case_summary("IR-TEST", network=network)
+        markdown = render_markdown(report)
+        self.assertIn("192.0.2.10", report["iocs"]["ipv4_addresses"])
+        self.assertIn("AS64500", markdown)
+        self.assertEqual(report["network_intelligence"], network)
 
 
 class EMLAnalyzerTests(unittest.TestCase):
