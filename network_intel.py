@@ -156,10 +156,11 @@ def collect_network_intelligence(domains=None, ips=None, proxy_url=None):
     for domain in normalized_domains:
         item = _domain_intel(session, domain)
         report["domains"].append(item)
-        for answer in item["dns"].get("A", {}).get("answers", []):
-            ip = _valid_ip(answer.get("data", ""))
-            if ip and ip not in normalized_ips:
-                normalized_ips.append(ip)
+        for record_type in ("A", "AAAA"):
+            for answer in item["dns"].get(record_type, {}).get("answers", []):
+                ip = _valid_ip(answer.get("data", ""))
+                if ip and ip not in normalized_ips:
+                    normalized_ips.append(ip)
         for error in item["errors"]:
             report["errors"].append({"indicator": domain, **error})
     for ip in sorted(set(normalized_ips)):
