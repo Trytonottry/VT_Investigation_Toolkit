@@ -111,6 +111,31 @@ class WebDatabaseApiTests(unittest.TestCase):
         self.assertEqual(shared[("ip", "2.26.188.72")],
                          {"IR-2026-001", "IR-2026-002"})
 
+    def test_idempotent_reimport_attaches_previously_missing_eml_blob(self):
+        raw_eml = b"From: delayed@example.test\\r\\n\\r\\nbody"
+        report = patient_report("IR-EML-REIMPORT")
+        report["evidence"] = {
+            "eml": {
+                "source": {"filename": "delayed.eml", "sha256": hashlib.sha256(raw_eml).hexdigest()},
+                "message": {"message_id": "<delayed@example.test>"},
+                "addresses": {}, "received_chain": [], "attachments": [],
+                "urls": [], "domains": [], "ipv4_addresses": [],
+            },
+            "virustotal": {}, "osint_artifacts": [],
+        }
+        first = save_case_report(report, path=self.db)
+        self.assertFalse(first["already_saved"])
+        second = save_case_report(report, path=self.db, raw_eml_bytes=raw_eml)
+        self.assertTrue(second["already_saved"])
+        db = sqlite3.connect(self.db)
+        try:
+            blob = db.execute("SELECT sha256, content FROM artifact_blobs").fetchone()
+        finally:
+            db.close()
+        self.assertIsNotNone(blob)
+        self.assertEqual(blob[0], hashlib.sha256(raw_eml).hexdigest())
+        self.assertEqual(blob[1], raw_eml)
+
     def test_unknown_case_returns_not_found(self):
         self.assertFalse(get_case_graph("missing", path=self.db)["found"])
         self.assertFalse(get_case_overview("missing", path=self.db)["found"])
