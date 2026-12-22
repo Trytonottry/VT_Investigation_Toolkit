@@ -390,6 +390,25 @@ def save_case_report(report: dict, path: str | Path | None = None,
                 "SELECT id, revision FROM report_snapshots WHERE case_id=? AND report_sha256=?",
                 (case_db_id, digest)).fetchone()
             if existing:
+                # An earlier local/imported snapshot may exist without its original EML blob.
+                # Attach the original bytes on an idempotent re-import when the source hash matches.
+                eml = (report.get("evidence") or {}).get("eml") or {}
+                expected_eml_hash = (eml.get("source") or {}).get("sha256")
+                if raw_eml_bytes is not None and expected_eml_hash:
+                    actual_eml_hash = hashlib.sha256(raw_eml_bytes).hexdigest()
+                    if actual_eml_hash == expected_eml_hash:
+                        eml_artifact = conn.execute(
+                            """SELECT a.id FROM artifacts a
+                               JOIN case_artifacts ca ON ca.artifact_id=a.id
+                               WHERE ca.case_id=? AND a.artifact_type='eml_analysis'
+                               ORDER BY a.id LIMIT 1""", (case_db_id,)
+                        ).fetchone()
+                        if eml_artifact:
+                            conn.execute(
+                                """INSERT OR IGNORE INTO artifact_blobs
+                                   (artifact_id,media_type,sha256,content) VALUES(?,?,?,?)""",
+                                (int(eml_artifact["id"]), "message/rfc822",
+                                 actual_eml_hash, sqlite3.Binary(raw_eml_bytes)))
                 return {"case_id": case_key, "snapshot_id": int(existing["id"]),
                         "revision": int(existing["revision"]), "already_saved": True,
                         "database": str(Path(path) if path else default_database_path())}
