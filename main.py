@@ -378,10 +378,10 @@ class MainWindow(QMainWindow):
         case_layout.addLayout(case_buttons)
 
         storage_buttons = QHBoxLayout()
-        save_db_btn = QPushButton("Сохранить в БД")
+        save_db_btn = QPushButton("Передать на сервер")
         save_db_btn.clicked.connect(self.save_case_to_database)
         storage_buttons.addWidget(save_db_btn)
-        db_status_btn = QPushButton("Состояние БД")
+        db_status_btn = QPushButton("Состояние сервера")
         db_status_btn.clicked.connect(self.show_database_status)
         storage_buttons.addWidget(db_status_btn)
         graph_btn = QPushButton("Граф связей")
@@ -586,7 +586,7 @@ class MainWindow(QMainWindow):
             if not graph.get("found"):
                 QMessageBox.information(
                     self, "Граф расследования",
-                    "Сохранённые данные IR-2026-001 не найдены. Сначала сформируйте сводку и нажмите «Сохранить в БД»."
+                    "Сохранённые данные IR-2026-001 не найдены. Сначала сформируйте сводку и нажмите «Передать на сервер»."
                 )
                 return
             if not graph.get("nodes"):
@@ -621,7 +621,7 @@ class MainWindow(QMainWindow):
                 f"Сервер: {client.base_url}"
             )
         except Exception as exc:
-            QMessageBox.critical(self, "Ошибка SQLite", str(exc))
+            QMessageBox.critical(self, "Ошибка сервера расследований", str(exc))
 
     def investigation_server(self):
         return InvestigationServerClient(
