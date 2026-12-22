@@ -6,8 +6,8 @@ from pathlib import Path
 
 IOC_KEYS = ("domains", "urls", "ipv4_addresses", "sha256", "email_addresses")
 
-def build_case_summary(case_id, eml=None, vt=None, osint_artifacts=None):
-    eml, vt = eml or {}, vt or {}
+def build_case_summary(case_id, eml=None, vt=None, osint_artifacts=None, network=None):
+    eml, vt, network = eml or {}, vt or {}, network or {}
     osint_artifacts = osint_artifacts or []
     iocs = {key: [] for key in IOC_KEYS}
     findings, timeline, sources = [], [], []
@@ -71,6 +71,35 @@ def build_case_summary(case_id, eml=None, vt=None, osint_artifacts=None):
             findings.append({"severity": "unknown", "title": "VirusTotal relationship coverage incomplete",
                              "detail": f"Успешно: {relation_stats['successful']}; ошибок: {relation_stats['failed']}. Ошибки не означают отсутствие связей."})
 
+    if network:
+        sources.append({"type": "network_intelligence", "collected_at": network.get("collected_at"),
+                        "services": network.get("sources", [])})
+        for item in network.get("domains", []):
+            domain = item.get("domain")
+            if domain:
+                iocs["domains"].append(domain)
+            for answer in item.get("dns", {}).get("A", {}).get("answers", []):
+                value = answer.get("data")
+                if value:
+                    iocs["ipv4_addresses"].append(value)
+            rdap = item.get("rdap") or {}
+            if rdap.get("registration"):
+                timeline.append({"date": rdap["registration"], "event": f"Domain registered: {domain}",
+                                 "source": "RDAP"})
+            if rdap.get("last_changed"):
+                timeline.append({"date": rdap["last_changed"], "event": f"Domain record changed: {domain}",
+                                 "source": "RDAP"})
+            if item.get("errors"):
+                for error in item["errors"]:
+                    findings.append({"severity": "unknown", "title": f"Network lookup failed: {domain}",
+                                     "detail": f"{error.get('source', 'source')}: {error.get('error', '')}"})
+        for item in network.get("ips", []):
+            if item.get("ip"):
+                iocs["ipv4_addresses"].append(item["ip"])
+        for error in network.get("errors", []):
+            findings.append({"severity": "unknown", "title": f"Network lookup failed: {error.get('indicator', '')}",
+                             "detail": f"{error.get('source', 'source')}: {error.get('error', '')}"})
+
     for artifact in osint_artifacts:
         sources.append({"type": artifact.get("type", "osint"), "name": artifact.get("name")})
         for key in IOC_KEYS:
@@ -87,7 +116,7 @@ def build_case_summary(case_id, eml=None, vt=None, osint_artifacts=None):
         "assessment": "intermediate",
         "assessment_note": "Автоматическая сводка артефактов. Совпадения IOC не устанавливают общего оператора или причинно-следственную связь.",
         "iocs": iocs, "timeline": sorted(timeline, key=lambda x: str(x.get("date", ""))),
-        "findings": findings, "sources": sources,
+        "findings": findings, "sources": sources, "network_intelligence": network,
         "gaps": [
             "Проверить подлинность и полноту оригинального EML.",
             "Отделить подтверждённые наблюдения от гипотез и атрибуции.",
@@ -108,6 +137,31 @@ def render_markdown(report):
         values = report.get("iocs", {}).get(key, [])
         lines.extend([f"- {value}" for value in values] or ["- Нет данных"])
         lines.append("")
+    network = report.get("network_intelligence", {})
+    if network:
+        lines.extend(["## Сетевая инфраструктура", ""])
+        for item in network.get("domains", []):
+            lines.append(f"### Домен: {item.get('domain', 'unknown')}")
+            lines.append(f"- DNS provider hint: {item.get('dns_provider_hint') or 'не определён'}")
+            rdap = item.get("rdap") or {}
+            if rdap:
+                lines.append(f"- Registrar: {rdap.get('registrar') or 'не указан'}")
+                lines.append(f"- Registration: {rdap.get('registration') or 'неизвестно'}")
+                lines.append(f"- Expiration: {rdap.get('expiration') or 'неизвестно'}")
+                lines.append(f"- Nameservers: {', '.join(rdap.get('nameservers', [])) or 'нет данных'}")
+            for record_type, record in item.get("dns", {}).items():
+                answers = record.get("answers", [])
+                lines.append(f"- {record_type}: " + ("; ".join(str(x.get('data')) for x in answers) if answers else "нет ответов"))
+            lines.append("")
+        for item in network.get("ips", []):
+            stat = item.get("ripe_stat") or {}
+            lines.append(f"### IP: {item.get('ip')}")
+            lines.append(f"- Prefix: {stat.get('prefix') or 'неизвестно'}")
+            lines.append(f"- ASN: {', '.join(str(x) for x in stat.get('asns', [])) or 'неизвестно'}")
+            for asn in item.get("asn_details", []):
+                lines.append(f"- AS{asn.get('asn')} holder: {asn.get('holder') or 'не указан'}")
+            lines.append("")
+        lines.extend(["> DNS provider, registrar and ASN identify service infrastructure, not the threat actor.", ""])
     lines.append("## Временная шкала")
     for event in report.get("timeline", []):
         lines.append(f"- {event.get('date', 'Дата неизвестна')}: {event.get('event', 'Событие')} [{event.get('source', 'источник не указан')}]")
