@@ -117,6 +117,7 @@ def build_case_summary(case_id, eml=None, vt=None, osint_artifacts=None, network
         "assessment_note": "Автоматическая сводка артефактов. Совпадения IOC не устанавливают общего оператора или причинно-следственную связь.",
         "iocs": iocs, "timeline": sorted(timeline, key=lambda x: str(x.get("date", ""))),
         "findings": findings, "sources": sources, "network_intelligence": network,
+        "evidence": {"eml": eml, "virustotal": vt, "osint_artifacts": osint_artifacts},
         "gaps": [
             "Проверить подлинность и полноту оригинального EML.",
             "Отделить подтверждённые наблюдения от гипотез и атрибуции.",
@@ -136,6 +137,25 @@ def render_markdown(report):
         lines.extend([f"### {label}"])
         values = report.get("iocs", {}).get(key, [])
         lines.extend([f"- {value}" for value in values] or ["- Нет данных"])
+        lines.append("")
+    evidence = report.get("evidence", {})
+    eml = evidence.get("eml", {})
+    if eml:
+        message = eml.get("message", {})
+        auth = eml.get("authentication", {})
+        lines.extend(["## Анализ EML", "",
+                      f"- Subject: {message.get('subject') or 'не указан'}",
+                      f"- Date: {message.get('date') or 'не указана'}",
+                      f"- Message-ID: {message.get('message_id') or 'не указан'}",
+                      f"- From: {'; '.join(message.get('from', [])) or 'не указан'}",
+                      f"- Reply-To: {'; '.join(message.get('reply_to', [])) or 'не указан'}",
+                      f"- Return-Path: {'; '.join(message.get('return_path', [])) or 'не указан'}",
+                      f"- EML SHA-256: {eml.get('source', {}).get('sha256') or 'неизвестен'}", ""])
+        for header_name, values in auth.items():
+            lines.append(f"### {header_name}")
+            lines.extend([f"- {value}" for value in values] or ["- Нет данных"])
+        lines.append("### Received chain")
+        lines.extend([f"- {item.get('date') or 'дата не распознана'}: {item.get('value')}" for item in eml.get("received_chain", [])] or ["- Нет данных"])
         lines.append("")
     network = report.get("network_intelligence", {})
     if network:
