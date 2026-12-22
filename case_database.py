@@ -7,6 +7,7 @@ import os
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 from typing import Any
 
 SCHEMA_VERSION = 1
@@ -214,9 +215,15 @@ def _save_eml(writer: _Writer, eml: dict) -> list[int]:
         digest = writer.entity("file_hash", attachment.get("sha256"))
         writer.link(artifact_id, digest, "attachment_hash", attachment)
         writer.observe(artifact_id, digest, "email_attachment", attachment.get("filename"), attachment)
-    for url_id in ids.get("urls", []):
-        for domain_id in ids.get("domains", []):
-            writer.relate(url_id, "url_host_domain", domain_id, artifact_id)
+    for raw_url in eml.get("urls", []):
+        try:
+            host = urlsplit(raw_url.replace("hxxp", "http")).hostname
+        except ValueError:
+            host = None
+        if host:
+            url_id = writer.entity("url", raw_url)
+            host_id = writer.entity("domain", host.lower())
+            writer.relate(url_id, "url_host_domain", host_id, artifact_id)
     return [artifact_id]
 
 def _save_vt(writer: _Writer, vt: dict) -> list[int]:
@@ -241,8 +248,8 @@ def _save_vt(writer: _Writer, vt: dict) -> list[int]:
         artifact_id = writer.artifact("virustotal_relationship", relation.get("relation", "VT relationship"),
                                       relation, vt.get("created_at"))
         artifact_ids.append(artifact_id)
-        source = writer.entity(relation.get("source_type", "vt_object"),
-                               relation.get("source", relation.get("indicator", "unknown")))
+        source_kind = {"domains": "domain", "ip_addresses": "ip", "url": "url", "files": "file_hash"}.get(relation.get("kind"), relation.get("kind", "vt_object"))
+        source = writer.entity(source_kind, relation.get("value", "unknown"))
         writer.link(artifact_id, source, "relationship_source", {"relation": relation.get("relation")})
         response_data = relation.get("response", {}).get("data", [])
         if isinstance(response_data, dict):
@@ -369,13 +376,15 @@ def save_case_report(report: dict, path: str | Path | None = None) -> dict:
             for artifact in evidence.get("osint_artifacts", []) or []:
                 artifact_ids.append(writer.artifact("osint_import", artifact.get("name", "OSINT JSON"),
                                                     artifact, artifact.get("collected_at")))
+            summary_artifact = writer.artifact("case_report", case_key, report, report.get("generated_at"))
+            artifact_ids.append(summary_artifact)
             for key, values in (report.get("iocs") or {}).items():
                 kind = {"domains": "domain", "urls": "url", "ipv4_addresses": "ip",
                         "ipv6_addresses": "ip", "sha256": "file_hash",
                         "email_addresses": "email"}.get(key, key.rstrip("s"))
                 for value in values or []:
                     entity_id = writer.entity(kind, value)
-                    writer.link(artifact_ids[0], entity_id, "report_ioc", {"field": key}) if artifact_ids else None
+                    writer.link(summary_artifact, entity_id, "report_ioc", {"field": key})
             for event in report.get("timeline", []) or []:
                 artifact_id = writer.artifact("timeline_event", event.get("event", "Timeline event"), event,
                                               event.get("date"))
