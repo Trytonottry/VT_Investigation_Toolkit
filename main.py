@@ -13,7 +13,8 @@ from urllib.parse import urlsplit
 from eml_analyzer import analyze_eml
 from case_summary import build_case_summary, render_markdown, load_json_artifact
 from network_intel import collect_network_intelligence
-from case_database import save_case_report, get_case_overview, default_database_path
+from case_database import save_case_report, get_case_overview, get_case_graph, default_database_path
+from graph_view import CaseGraphDialog
 
 import requests
 from PyQt6.QtCore import QThread, pyqtSignal, Qt
@@ -311,6 +312,9 @@ class MainWindow(QMainWindow):
         db_status_btn = QPushButton("Состояние БД")
         db_status_btn.clicked.connect(self.show_database_status)
         case_buttons.addWidget(db_status_btn)
+        graph_btn = QPushButton("Граф связей")
+        graph_btn.clicked.connect(self.show_case_graph)
+        case_buttons.addWidget(graph_btn)
         case_layout.addLayout(case_buttons)
         self.case_status = QLabel("EML анализируется локально. Сетевой модуль обращается только к публичным DNS/RDAP/RIPEstat API, не к исследуемым сайтам.")
         self.case_status.setWordWrap(True)
@@ -501,6 +505,23 @@ class MainWindow(QMainWindow):
             )
         except Exception as exc:
             QMessageBox.critical(self, "Ошибка SQLite", str(exc))
+
+    def show_case_graph(self):
+        try:
+            graph = get_case_graph("IR-2026-001")
+            if not graph.get("found"):
+                QMessageBox.information(
+                    self, "Граф расследования",
+                    "Сохранённые данные IR-2026-001 не найдены. Сначала сформируйте сводку и нажмите «Сохранить в БД»."
+                )
+                return
+            if not graph.get("nodes"):
+                QMessageBox.information(self, "Граф расследования", "В базе нет сущностей для построения графа.")
+                return
+            dialog = CaseGraphDialog(graph, self)
+            dialog.exec()
+        except Exception as exc:
+            QMessageBox.critical(self, "Ошибка графа связей", str(exc))
 
     def show_database_status(self):
         try:
