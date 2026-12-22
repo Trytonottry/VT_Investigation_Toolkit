@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 from eml_analyzer import analyze_eml
 from case_summary import build_case_summary, render_markdown, load_json_artifact
+from network_intel import collect_network_intelligence
 
 import requests
 from PyQt6.QtCore import QThread, pyqtSignal, Qt
@@ -156,6 +157,26 @@ class Worker(QThread):
             self.finished_all.emit()
 
 
+class NetworkWorker(QThread):
+    progress = pyqtSignal(str)
+    result = pyqtSignal(dict)
+    error = pyqtSignal(str)
+
+    def __init__(self, domains, ips, proxy_url=None):
+        super().__init__()
+        self.domains = domains
+        self.ips = ips
+        self.proxy_url = proxy_url
+
+    def run(self):
+        try:
+            self.progress.emit("Запрос DNS/RDAP/RIPEstat…")
+            data = collect_network_intelligence(self.domains, self.ips, self.proxy_url)
+            self.result.emit(data)
+        except Exception as exc:
+            self.error.emit(str(exc))
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -164,6 +185,8 @@ class MainWindow(QMainWindow):
         self.last_results = None
         self.eml_results = None
         self.osint_artifacts = []
+        self.network_results = None
+        self.network_worker = None
         self.case_summary = None
         self.worker = None
         config = load_config()
@@ -265,6 +288,9 @@ class MainWindow(QMainWindow):
         eml_btn = QPushButton("Открыть EML и проанализировать")
         eml_btn.clicked.connect(self.open_eml)
         case_buttons.addWidget(eml_btn)
+        network_btn = QPushButton("Собрать DNS / IP / ASN / RDAP")
+        network_btn.clicked.connect(self.start_network_scan)
+        case_buttons.addWidget(network_btn)
         import_artifact_btn = QPushButton("Добавить JSON-артефакт")
         import_artifact_btn.clicked.connect(self.import_osint_artifact)
         case_buttons.addWidget(import_artifact_btn)
@@ -278,7 +304,7 @@ class MainWindow(QMainWindow):
         export_summary_md_btn.clicked.connect(self.export_summary_markdown)
         case_buttons.addWidget(export_summary_md_btn)
         case_layout.addLayout(case_buttons)
-        self.case_status = QLabel("EML анализируется локально. URL не открываются, DNS-запросы не выполняются.")
+        self.case_status = QLabel("EML анализируется локально. Сетевой модуль обращается только к публичным DNS/RDAP/RIPEstat API, не к исследуемым сайтам.")
         self.case_status.setWordWrap(True)
         case_layout.addWidget(self.case_status)
         self.case_details = QTextEdit()
@@ -338,12 +364,78 @@ class MainWindow(QMainWindow):
         )
         self.log.append(f"Импорт JSON-артефактов: {added}")
 
+    def start_network_scan(self):
+        if self.network_worker and self.network_worker.isRunning():
+            QMessageBox.information(self, "Запрос уже выполняется", "Дождитесь завершения текущего сбора сетевой информации.")
+            return
+        domains, ips = set(), set()
+        if self.eml_results:
+            domains.update(self.eml_results.get("domains", []))
+            ips.update(self.eml_results.get("ipv4_addresses", []))
+        if self.last_results:
+            for obj in self.last_results.get("objects", []):
+                value = obj.get("value", "")
+                if obj.get("kind") == "domains":
+                    domains.add(value)
+                elif obj.get("kind") == "ip_addresses":
+                    ips.add(value)
+                elif obj.get("kind") == "url":
+                    try:
+                        host = urlsplit(value).hostname
+                        if host:
+                            domains.add(host)
+                    except ValueError:
+                        pass
+        for kind, value in self.parse_indicators():
+            if kind == "domains":
+                domains.add(value)
+            elif kind == "ip_addresses":
+                ips.add(value)
+            elif kind == "url":
+                try:
+                    host = urlsplit(value).hostname
+                    if host:
+                        domains.add(host)
+                except ValueError:
+                    pass
+        if not domains and not ips:
+            QMessageBox.information(self, "Нет индикаторов", "Сначала загрузите EML или добавьте домены/IP в поле «Сканирование».")
+            return
+        proxy_url = None
+        if self.proxy_enabled.isChecked():
+            try:
+                proxy_url = validate_proxy_url(self.proxy_edit.text())
+            except ValueError as exc:
+                QMessageBox.warning(self, "Некорректный прокси", str(exc))
+                return
+        self.network_worker = NetworkWorker(sorted(domains), sorted(ips), proxy_url)
+        self.network_worker.progress.connect(self.case_status.setText)
+        self.network_worker.result.connect(self.on_network_result)
+        self.network_worker.error.connect(
+            lambda msg: QMessageBox.critical(self, "Ошибка сетевого анализа", msg)
+        )
+        self.network_worker.start()
+        self.case_status.setText(
+            f"Сбор сетевой информации: доменов {len(domains)}, IP {len(ips)}. Запросы идут через "
+            + (proxy_url or "прямое соединение") + "."
+        )
+        self.log.append(f"Запущен пассивный network intelligence: domains={len(domains)}, ips={len(ips)}")
+
+    def on_network_result(self, data):
+        self.network_results = data
+        self.case_details.setPlainText(json.dumps(data, ensure_ascii=False, indent=2))
+        self.case_status.setText(
+            f"Сетевой сбор завершён: доменов {len(data.get('domains', []))}, "
+            f"IP {len(data.get('ips', []))}, ошибок {len(data.get('errors', []))}."
+        )
+        self.log.append("Получены результаты DNS/RDAP/RIPEstat.")
+
     def build_summary(self):
         if not self.eml_results and not self.last_results and not self.osint_artifacts:
             QMessageBox.information(self, "Нет данных", "Сначала проанализируйте EML, выполните VT-анализ или импортируйте JSON-артефакты.")
             return
         self.case_summary = build_case_summary(
-            "IR-2026-001", self.eml_results, self.last_results, self.osint_artifacts
+            "IR-2026-001", self.eml_results, self.last_results, self.osint_artifacts, self.network_results
         )
         self.case_details.setPlainText(render_markdown(self.case_summary))
         self.case_status.setText(
