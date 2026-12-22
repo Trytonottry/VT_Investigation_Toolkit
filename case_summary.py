@@ -177,6 +177,7 @@ def render_markdown(report):
             stat = item.get("ripe_stat") or {}
             lines.append(f"### IP: {item.get('ip')}")
             lines.append(f"- Prefix: {stat.get('prefix') or 'неизвестно'}")
+            lines.append(f"- PTR: {', '.join(item.get('ptr', [])) or 'нет записи'}")
             lines.append(f"- ASN: {', '.join(str(x) for x in stat.get('asns', [])) or 'неизвестно'}")
             for asn in item.get("asn_details", []):
                 lines.append(f"- AS{asn.get('asn')} holder: {asn.get('holder') or 'не указан'}")
