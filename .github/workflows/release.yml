@@ -74,8 +74,8 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          Compress-Archive 
-            -Path "dist/VT-Investigation-Toolkit" 
+          Compress-Archive `
+            -Path "dist/VT-Investigation-Toolkit" `
             -DestinationPath "${{ matrix.archive }}" `
             -Force
 
