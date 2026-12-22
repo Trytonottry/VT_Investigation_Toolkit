@@ -232,6 +232,10 @@ def _save_eml(writer: _Writer, eml: dict, raw_eml_path: str | Path | None = None
             writer.link(artifact_id, address, label, {"display_name": entry.get("name")})
             if msg_id and address:
                 writer.relate(msg_id, "has_" + label + "_address", address, artifact_id)
+            raw_address = entry.get("address", "")
+            if "@" in raw_address and address:
+                email_domain = writer.entity("domain", raw_address.rsplit("@", 1)[1].lower())
+                writer.relate(address, "email_domain", email_domain, artifact_id)
     for received in eml.get("received_chain", []):
         writer.observe(artifact_id, None, "smtp_received_header", received.get("value"),
                        received, received.get("date"))
@@ -297,6 +301,11 @@ def _save_network(writer: _Writer, network: dict) -> list[int]:
         artifact_ids.append(artifact_id)
         domain_id = writer.entity("domain", domain)
         writer.link(artifact_id, domain_id, "enriched_domain")
+        provider_hint = item.get("dns_provider_hint")
+        if provider_hint:
+            provider_id = writer.entity("dns_provider", provider_hint)
+            writer.relate(domain_id, "uses_dns_provider", provider_id, artifact_id,
+                          {"basis": "heuristic nameserver suffix match"}, confidence="inferred")
         for record_type, result in (item.get("dns") or {}).items():
             for answer in result.get("answers", []) or []:
                 value = answer.get("data")
