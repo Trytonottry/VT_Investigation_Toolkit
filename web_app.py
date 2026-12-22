@@ -151,8 +151,14 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"))
-    if not os.environ.get("VT_WEB_USERNAME") or not os.environ.get("VT_WEB_PASSWORD"):
+    username = os.environ.get("VT_WEB_USERNAME", "")
+    password = os.environ.get("VT_WEB_PASSWORD", "")
+    if not username or not password:
         raise SystemExit("Set VT_WEB_USERNAME and VT_WEB_PASSWORD before starting the web service.")
+    if len(password) < 20 or password == "CHANGE_THIS_TO_A_LONG_RANDOM_SECRET":
+        raise SystemExit("VT_WEB_PASSWORD must be a unique secret of at least 20 characters.")
+    if ":" in username:
+        raise SystemExit("VT_WEB_USERNAME must not contain a colon.")
     host, port = os.environ.get("VT_WEB_HOST", "127.0.0.1"), int(os.environ.get("VT_WEB_PORT", "8080"))
     LOG.info("Database: %s", default_database_path())
     server = ThreadingHTTPServer((host, port), Handler)
