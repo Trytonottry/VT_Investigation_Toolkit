@@ -60,6 +60,28 @@ class NetworkIntelTests(unittest.TestCase):
 
 
 class CaseDatabaseTests(unittest.TestCase):
+    def test_stores_original_eml_bytes_only_when_hash_matches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            raw_path = Path(tmp) / "original.eml"
+            raw_path.write_bytes(SAMPLE)
+            parsed = analyze_eml(raw_path)
+            report = {
+                "case_id": "IR-RAW-EML", "generated_at": "2026-12-22T10:00:00Z",
+                "iocs": {}, "timeline": [], "findings": [],
+                "evidence": {"eml": parsed, "virustotal": {}, "osint_artifacts": []},
+                "network_intelligence": {}
+            }
+            db_path = Path(tmp) / "raw.sqlite3"
+            save_case_report(report, db_path, raw_eml_path=raw_path)
+            conn = sqlite3.connect(db_path)
+            try:
+                row = conn.execute("SELECT media_type,sha256,content FROM artifact_blobs").fetchone()
+                self.assertEqual(row[0], "message/rfc822")
+                self.assertEqual(row[1], parsed["source"]["sha256"])
+                self.assertEqual(row[2], SAMPLE)
+            finally:
+                conn.close()
+
     def test_persists_report_entities_relations_and_revisions(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "cases.sqlite3"
