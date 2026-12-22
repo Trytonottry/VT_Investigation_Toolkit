@@ -108,7 +108,7 @@ class CaseDatabaseTests(unittest.TestCase):
                 },
                 "network_intelligence": {
                     "collected_at": "2026-12-22T10:00:00Z",
-                    "domains": [{"domain": "phish.example",
+                    "domains": [{"domain": "phish.example", "dns_provider_hint": "Cloudflare",
                                  "dns": {"A": {"answers": [{"data": "192.0.2.10", "ttl": 300}]},
                                          "NS": {"answers": [{"data": "ns1.example.net"}]}},
                                  "rdap": {"registrar": "Example Registrar", "nameservers": ["ns1.example.net"]}}],
@@ -139,6 +139,7 @@ class CaseDatabaseTests(unittest.TestCase):
                 self.assertIn("origin_asn", relations)
                 self.assertIn("virustotal:resolutions", relations)
                 self.assertIn("url_host_domain", relations)
+                self.assertIn("uses_dns_provider", relations)
                 self.assertGreater(conn.execute("SELECT COUNT(*) FROM artifacts").fetchone()[0], 0)
                 self.assertGreater(conn.execute("SELECT COUNT(*) FROM report_snapshots").fetchone()[0], 1)
             finally:
