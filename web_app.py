@@ -14,8 +14,10 @@ from urllib.parse import unquote, urlsplit
 
 from case_database import (
     default_database_path, get_case_graph, get_case_overview,
-    get_case_report, get_cross_case_overlaps, list_cases,
+    get_case_report, get_cross_case_overlaps, list_cases, save_case_report,
 )
+
+MAX_REQUEST_BYTES = 25 * 1024 * 1024
 
 LOG = logging.getLogger("vtit.web")
 
@@ -48,7 +50,7 @@ function el(tag,cls,txt){const n=document.createElement(tag);if(cls)n.className=
 async function api(path){const r=await fetch(path,{headers:{Accept:'application/json'}});if(!r.ok)throw Error('HTTP '+r.status);return r.json()}
 function addStat(parent,label,value){const d=el('div','stat');d.append(el('span','muted',label),el('b','',String(value)));parent.append(d)}
 async function load(){
- const data=await api('/api/cases');$('db').textContent='SQLite: '+data.database;
+ const data=await api('/api/cases');$('db').textContent='Server-side SQLite';
  const list=$('cases');list.replaceChildren();
  if(!data.cases.length)list.textContent='Пока нет сохранённых расследований.';
  data.cases.forEach(c=>{const b=el('button','case',c.case_id+' · '+(c.title||''));b.append(el('small','muted',c.entities+' сущностей · '+c.relations+' связей · rev '+c.latest_revision));b.onclick=()=>openCase(c.case_id,b);list.append(b)});
@@ -117,21 +119,58 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, payload, status=200):
         self._send(status, json.dumps(payload, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
 
+    def _require_auth(self):
+        if _authorized(self.headers):
+            return True
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="VT Investigation Toolkit", charset="UTF-8"')
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        return False
+
+    def do_POST(self):
+        path = urlsplit(self.path).path
+        if not self._require_auth():
+            return
+        if path != "/api/cases":
+            return self._json({"error": "not found"}, 404)
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return self._json({"error": "invalid Content-Length"}, 400)
+        if length <= 0 or length > MAX_REQUEST_BYTES:
+            return self._json({"error": "request body size is invalid or exceeds 25 MiB"}, 413)
+        try:
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            if not isinstance(payload, dict) or not isinstance(payload.get("report"), dict):
+                return self._json({"error": "JSON object with report is required"}, 400)
+            raw_value = payload.get("raw_eml_base64")
+            raw_eml = None
+            if raw_value is not None:
+                if not isinstance(raw_value, str):
+                    return self._json({"error": "raw_eml_base64 must be a string"}, 400)
+                raw_eml = base64.b64decode(raw_value, validate=True)
+                if len(raw_eml) > 20 * 1024 * 1024:
+                    return self._json({"error": "original EML exceeds 20 MiB"}, 413)
+            result = save_case_report(payload["report"], raw_eml_bytes=raw_eml)
+            return self._json(result, 201 if not result.get("already_saved") else 200)
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+            return self._json({"error": str(exc)}, 400)
+        except Exception:
+            LOG.exception("Import failed")
+            return self._json({"error": "internal server error"}, 500)
+
     def do_GET(self):
         path = urlsplit(self.path).path
         if path == "/healthz":
             return self._send(200, b"ok", "text/plain; charset=utf-8")
-        if not _authorized(self.headers):
-            self.send_response(401)
-            self.send_header("WWW-Authenticate", 'Basic realm="VT Investigation Toolkit", charset="UTF-8"')
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
+        if not self._require_auth():
             return
         try:
             if path == "/":
                 return self._send(200, INDEX_HTML.encode("utf-8"), "text/html; charset=utf-8")
             if path == "/api/cases":
-                return self._json({"database": str(default_database_path()), "cases": list_cases()})
+                return self._json({"database": "server-side SQLite", "cases": list_cases()})
             if path == "/api/overlaps":
                 return self._json({"items": get_cross_case_overlaps()})
             parts = [unquote(x) for x in path.split("/") if x]
