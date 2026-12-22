@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from typing import Any
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 def default_database_path() -> Path:
     base = Path(os.environ.get("LOCALAPPDATA", Path.home() / ".local" / "share"))
@@ -25,7 +25,15 @@ def _sha256(value: Any) -> str:
 def connect_database(path: str | Path | None = None) -> sqlite3.Connection:
     db_path = Path(path) if path else default_database_path()
     db_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(db_path.parent, 0o700)
+    except OSError:
+        pass
     conn = sqlite3.connect(str(db_path), timeout=30)
+    try:
+        os.chmod(db_path, 0o600)
+    except OSError:
+        pass
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")
@@ -65,6 +73,12 @@ def initialize_database(conn: sqlite3.Connection) -> None:
         collected_at TEXT,
         payload_json TEXT NOT NULL,
         UNIQUE(artifact_type, sha256)
+    );
+    CREATE TABLE IF NOT EXISTS artifact_blobs (
+        artifact_id INTEGER PRIMARY KEY REFERENCES artifacts(id) ON DELETE CASCADE,
+        media_type TEXT NOT NULL,
+        sha256 TEXT NOT NULL,
+        content BLOB NOT NULL
     );
     CREATE TABLE IF NOT EXISTS case_artifacts (
         case_id INTEGER NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
@@ -195,9 +209,19 @@ def _extract_iocs(writer: _Writer, artifact_id: int, payload: dict) -> dict[str,
                 writer.link(artifact_id, entity_id, "mentioned_ioc", {"field": key})
     return ids
 
-def _save_eml(writer: _Writer, eml: dict) -> list[int]:
+def _save_eml(writer: _Writer, eml: dict, raw_eml_path: str | Path | None = None) -> list[int]:
     artifact_id = writer.artifact("eml_analysis", eml.get("source", {}).get("filename", "message.eml"),
                                   eml, eml.get("analyzed_at"))
+    if raw_eml_path:
+        source_path = Path(raw_eml_path)
+        if source_path.is_file():
+            raw_bytes = source_path.read_bytes()
+            digest = hashlib.sha256(raw_bytes).hexdigest()
+            expected = eml.get("source", {}).get("sha256")
+            if expected and digest == expected:
+                writer.conn.execute(
+                    "INSERT OR IGNORE INTO artifact_blobs(artifact_id,media_type,sha256,content) VALUES(?,?,?,?)",
+                    (artifact_id, "message/rfc822", digest, sqlite3.Binary(raw_bytes)))
     ids = _extract_iocs(writer, artifact_id, eml)
     message = eml.get("message", {})
     msg_id = writer.entity("message_id", message.get("message_id"))
@@ -330,7 +354,8 @@ def _save_network(writer: _Writer, network: dict) -> list[int]:
         writer.observe(artifact_id, ip_id, "ripe_network_info", None, item, network.get("collected_at"))
     return artifact_ids
 
-def save_case_report(report: dict, path: str | Path | None = None) -> dict:
+def save_case_report(report: dict, path: str | Path | None = None,
+                     raw_eml_path: str | Path | None = None) -> dict:
     """Persist a report snapshot, raw artifacts, entities, observations and graph relations."""
     if not isinstance(report, dict) or not report.get("case_id"):
         raise ValueError("Отчёт должен быть объектом с case_id.")
@@ -366,7 +391,7 @@ def save_case_report(report: dict, path: str | Path | None = None) -> dict:
             evidence = report.get("evidence", {})
             eml = evidence.get("eml") or {}
             if eml:
-                artifact_ids.extend(_save_eml(writer, eml))
+                artifact_ids.extend(_save_eml(writer, eml, raw_eml_path))
             vt = evidence.get("virustotal") or {}
             if vt:
                 artifact_ids.extend(_save_vt(writer, vt))
