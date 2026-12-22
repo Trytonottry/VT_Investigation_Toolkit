@@ -160,3 +160,75 @@ API key и настройки прокси хранятся в `~/.vt_investigat
 - VirusTotal API имеет тарифные лимиты. Скрипт выдерживает паузу между запросами, но доступность отношений зависит от тарифа.
 - Не отправляйте конфиденциальные внутренние индикаторы в сторонний сервис без разрешения.
 - Не помещайте API key в исходный код и не передавайте его третьим лицам.
+
+
+## Web console (server mode)
+
+The repository includes a separate, read-only web console. It reuses the same SQLite evidence store as the desktop application and does not require PostgreSQL, Redis, Docker, FastAPI or any additional Python package. Features:
+
+- case list with snapshot, artifact, entity and relation counts;
+- interactive SVG evidence graph with node details and provenance;
+- latest central report IOC and findings view;
+- cross-case entity overlap search (normalized entity shared by at least two cases);
+- HTTP Basic authentication; all UI/API routes except `/healthz` require credentials;
+- read-only HTTP API; no web endpoint can modify or delete evidence.
+
+### Debian deployment
+
+1. Install Python 3 and Git, clone this repository into `/opt/vt-investigation-toolkit`.
+2. Create a dedicated service account and state directory:
+   ```sh
+   useradd --system --home /var/lib/vt-investigation-toolkit --create-home --shell /usr/sbin/nologin vtit
+   install -d -o vtit -g vtit -m 0700 /var/lib/vt-investigation-toolkit
+   ```
+3. Copy `vt-investigation-web.env.example` to `/etc/default/vt-investigation-web`. Set a unique long password, then protect the file:
+   ```sh
+   install -o root -g root -m 0600 vt-investigation-web.env.example /etc/default/vt-investigation-web
+   editor /etc/default/vt-investigation-web
+   ```
+4. Install and start the service:
+   ```sh
+   install -m 0644 vt-investigation-web.service /etc/systemd/system/vt-investigation-web.service
+   systemctl daemon-reload
+   systemctl enable --now vt-investigation-web
+   systemctl status vt-investigation-web
+   journalctl -u vt-investigation-web -f
+   ```
+
+The service binds to `127.0.0.1:8080` by default. Keep it on loopback and publish it only through a TLS reverse proxy (Caddy/Nginx) or a VPN. Do not expose plain HTTP or port 8080 directly to the Internet. Example Caddy site:
+
+```caddy
+investigations.example.net {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+### Database location and migration
+
+The server database is configured with `VT_INVESTIGATION_DB`, defaulting in the example to `/var/lib/vt-investigation-toolkit/investigations.sqlite3`. The desktop application can use the same override when running on the same host. For a database currently stored on another machine, transfer a consistent SQLite backup to the server; do not share a live SQLite database over NFS/SMB. Before copying a database from a running desktop app, use SQLite's backup API or stop the app and checkpoint WAL:
+
+```sh
+sqlite3 /path/to/investigations.sqlite3 'PRAGMA wal_checkpoint(FULL);'
+```
+
+Copy the database to the server state directory and set ownership/mode:
+
+```sh
+chown vtit:vtit /var/lib/vt-investigation-toolkit/investigations.sqlite3
+chmod 0600 /var/lib/vt-investigation-toolkit/investigations.sqlite3
+```
+
+If no database is copied, the service starts with an empty store. The web service never scans or contacts IOC hosts; it only reads stored investigation evidence. The `/healthz` endpoint is unauthenticated and returns only `ok`.
+
+### Configuration
+
+- `VT_WEB_USERNAME` / `VT_WEB_PASSWORD`: required Basic Auth credentials; startup fails if absent.
+- `VT_WEB_HOST`: defaults to `127.0.0.1`; do not change to `0.0.0.0` unless network isolation and TLS are enforced externally.
+- `VT_WEB_PORT`: defaults to `8080`.
+- `VT_INVESTIGATION_DB`: explicit SQLite database path shared with desktop mode when needed.
+
+Run the tests with:
+
+```sh
+python -m unittest discover -s tests -v
+```
