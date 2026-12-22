@@ -438,6 +438,46 @@ def save_case_report(report: dict, path: str | Path | None = None,
     finally:
         conn.close()
 
+
+def get_case_graph(case_key: str, path: str | Path | None = None) -> dict:
+    """Return case-scoped entities and directed relations with artifact provenance."""
+    conn = connect_database(path)
+    try:
+        case = conn.execute("SELECT id FROM cases WHERE case_key=?", (case_key,)).fetchone()
+        if not case:
+            return {"case_id": case_key, "found": False, "nodes": [], "edges": []}
+        case_id = int(case["id"])
+        node_rows = conn.execute(
+            """SELECT DISTINCT e.id, e.entity_type, e.value
+               FROM entities e
+               JOIN artifact_entities ae ON ae.entity_id=e.id
+               JOIN case_artifacts ca ON ca.artifact_id=ae.artifact_id
+               WHERE ca.case_id=?
+               ORDER BY e.entity_type, e.value""", (case_id,)
+        ).fetchall()
+        edge_rows = conn.execute(
+            """SELECT r.id, r.source_entity_id, r.relation_type, r.target_entity_id,
+                      r.confidence, r.details_json, a.artifact_type, a.name AS artifact_name,
+                      a.sha256 AS artifact_sha256
+               FROM entity_relations r
+               JOIN artifacts a ON a.id=r.artifact_id
+               JOIN case_artifacts ca ON ca.artifact_id=a.id
+               WHERE ca.case_id=?
+               ORDER BY r.relation_type, r.id""", (case_id,)
+        ).fetchall()
+        return {
+            "case_id": case_key,
+            "found": True,
+            "nodes": [dict(row) for row in node_rows],
+            "edges": [
+                {**dict(row), "details": json.loads(row["details_json"] or "{}")}
+                for row in edge_rows
+            ],
+        }
+    finally:
+        conn.close()
+
+
 def get_case_overview(case_key: str, path: str | Path | None = None) -> dict:
     conn = connect_database(path)
     try:
