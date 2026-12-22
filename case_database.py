@@ -13,6 +13,9 @@ from typing import Any
 SCHEMA_VERSION = 2
 
 def default_database_path() -> Path:
+    override = os.environ.get("VT_INVESTIGATION_DB")
+    if override:
+        return Path(override).expanduser()
     base = Path(os.environ.get("LOCALAPPDATA", Path.home() / ".local" / "share"))
     return base / "VT Investigation Toolkit" / "investigations.sqlite3"
 
@@ -511,5 +514,87 @@ def get_case_overview(case_key: str, path: str | Path | None = None) -> dict:
             (cid,)).fetchone()
         return {"case_id": case_key, "found": True, "counts": counts,
                 "latest_snapshot": dict(latest) if latest else None}
+    finally:
+        conn.close()
+
+
+
+def list_cases(path: str | Path | None = None) -> list[dict]:
+    """List investigations with counts scoped to each case."""
+    conn = connect_database(path)
+    try:
+        rows = conn.execute(
+            """SELECT c.case_key, c.title, c.created_at, c.updated_at,
+                      (SELECT COUNT(*) FROM report_snapshots s WHERE s.case_id=c.id) AS revisions,
+                      (SELECT MAX(s.revision) FROM report_snapshots s WHERE s.case_id=c.id) AS latest_revision,
+                      (SELECT COUNT(*) FROM case_artifacts ca WHERE ca.case_id=c.id) AS artifacts,
+                      (SELECT COUNT(DISTINCT ae.entity_id) FROM artifact_entities ae
+                       JOIN case_artifacts ca ON ca.artifact_id=ae.artifact_id WHERE ca.case_id=c.id) AS entities,
+                      (SELECT COUNT(*) FROM entity_relations r
+                       JOIN case_artifacts ca ON ca.artifact_id=r.artifact_id WHERE ca.case_id=c.id) AS relations
+               FROM cases c ORDER BY c.updated_at DESC, c.case_key"""
+        ).fetchall()
+        return [
+            {"case_id": row["case_key"], "title": row["title"],
+             "created_at": row["created_at"], "updated_at": row["updated_at"],
+             "report_snapshots": int(row["revisions"] or 0),
+             "latest_revision": int(row["latest_revision"] or 0),
+             "artifacts": int(row["artifacts"] or 0),
+             "entities": int(row["entities"] or 0),
+             "relations": int(row["relations"] or 0)}
+            for row in rows
+        ]
+    finally:
+        conn.close()
+
+
+def get_case_report(case_key: str, path: str | Path | None = None) -> dict:
+    """Return the latest immutable report snapshot for a case."""
+    conn = connect_database(path)
+    try:
+        row = conn.execute(
+            """SELECT s.revision, s.generated_at, s.saved_at, s.report_json
+               FROM report_snapshots s JOIN cases c ON c.id=s.case_id
+               WHERE c.case_key=? ORDER BY s.revision DESC LIMIT 1""",
+            (case_key,)
+        ).fetchone()
+        if not row:
+            return {"case_id": case_key, "found": False}
+        return {"case_id": case_key, "found": True, "revision": int(row["revision"]),
+                "generated_at": row["generated_at"], "saved_at": row["saved_at"],
+                "report": json.loads(row["report_json"])}
+    finally:
+        conn.close()
+
+
+def get_cross_case_overlaps(path: str | Path | None = None, limit: int = 500) -> list[dict]:
+    """Find normalized entities present in two or more distinct investigations."""
+    conn = connect_database(path)
+    try:
+        rows = conn.execute(
+            """WITH case_entities AS (
+                   SELECT DISTINCT ca.case_id, ae.entity_id
+                   FROM case_artifacts ca JOIN artifact_entities ae ON ae.artifact_id=ca.artifact_id
+                   UNION
+                   SELECT DISTINCT ca.case_id, r.source_entity_id
+                   FROM case_artifacts ca JOIN entity_relations r ON r.artifact_id=ca.artifact_id
+                   UNION
+                   SELECT DISTINCT ca.case_id, r.target_entity_id
+                   FROM case_artifacts ca JOIN entity_relations r ON r.artifact_id=ca.artifact_id
+               )
+               SELECT e.id, e.entity_type, e.value, COUNT(DISTINCT ce.case_id) AS case_count,
+                      GROUP_CONCAT(DISTINCT c.case_key) AS case_ids
+               FROM case_entities ce
+               JOIN entities e ON e.id=ce.entity_id
+               JOIN cases c ON c.id=ce.case_id
+               GROUP BY e.id, e.entity_type, e.value
+               HAVING COUNT(DISTINCT ce.case_id) >= 2
+               ORDER BY case_count DESC, e.entity_type, e.value
+               LIMIT ?""", (max(1, min(int(limit), 2000)),)
+        ).fetchall()
+        return [{"entity_id": int(row["id"]), "entity_type": row["entity_type"],
+                 "value": row["value"], "case_count": int(row["case_count"]),
+                 "case_ids": sorted(row["case_ids"].split(","))}
+                for row in rows]
     finally:
         conn.close()
