@@ -8,7 +8,15 @@ from case_database import (
 )
 from web_app import _authorized
 import base64
+import hashlib
+import http.client
+import json
 import os
+import sqlite3
+import threading
+from http.server import ThreadingHTTPServer
+
+from web_app import Handler
 
 
 def patient_report(case_id="IR-2026-001", extra_domain=None):
@@ -107,6 +115,72 @@ class WebDatabaseApiTests(unittest.TestCase):
         self.assertFalse(get_case_graph("missing", path=self.db)["found"])
         self.assertFalse(get_case_overview("missing", path=self.db)["found"])
         self.assertFalse(get_case_report("missing", path=self.db)["found"])
+
+    def test_authenticated_http_import_persists_report_and_original_eml(self):
+        raw_eml = b"From: analyst@example.test\\r\\nSubject: server import test\\r\\n\\r\\nbody"
+        report = patient_report("IR-API-001")
+        report["evidence"] = {
+            "eml": {
+                "source": {"filename": "patient.eml", "sha256": hashlib.sha256(raw_eml).hexdigest()},
+                "message": {"message_id": "<api-import@example.test>"},
+                "addresses": {"from": [{"address": "analyst@example.test", "name": "Analyst"}]},
+                "received_chain": [], "attachments": [], "urls": [],
+                "domains": [], "ipv4_addresses": [],
+            },
+            "virustotal": {}, "osint_artifacts": [],
+        }
+
+        old = {key: os.environ.get(key) for key in
+               ("VT_INVESTIGATION_DB", "VT_WEB_USERNAME", "VT_WEB_PASSWORD")}
+        os.environ["VT_INVESTIGATION_DB"] = str(self.db)
+        os.environ["VT_WEB_USERNAME"] = "api-test"
+        os.environ["VT_WEB_PASSWORD"] = "a-long-test-password-value"
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            host, port = server.server_address
+            conn = http.client.HTTPConnection(host, port, timeout=5)
+            body = json.dumps({
+                "report": report,
+                "raw_eml_base64": base64.b64encode(raw_eml).decode("ascii"),
+            }).encode()
+            auth = "Basic " + base64.b64encode(b"api-test:a-long-test-password-value").decode()
+            conn.request("POST", "/api/cases", body=body,
+                         headers={"Authorization": auth, "Content-Type": "application/json"})
+            response = conn.getresponse()
+            result = json.loads(response.read())
+            self.assertEqual(response.status, 201)
+            self.assertEqual(result["case_id"], "IR-API-001")
+            conn.close()
+
+            db = sqlite3.connect(self.db)
+            try:
+                blob = db.execute(
+                    "SELECT sha256, content FROM artifact_blobs"
+                ).fetchone()
+            finally:
+                db.close()
+            self.assertIsNotNone(blob)
+            self.assertEqual(blob[0], hashlib.sha256(raw_eml).hexdigest())
+            self.assertEqual(blob[1], raw_eml)
+
+            conn = http.client.HTTPConnection(host, port, timeout=5)
+            conn.request("POST", "/api/cases", body=body,
+                         headers={"Content-Type": "application/json"})
+            unauthorized = conn.getresponse()
+            unauthorized.read()
+            self.assertEqual(unauthorized.status, 401)
+            conn.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
+            for key, value in old.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
 
     def test_basic_auth_requires_matching_configured_credentials(self):
         old_user = os.environ.get("VT_WEB_USERNAME")
