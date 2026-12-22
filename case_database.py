@@ -212,19 +212,21 @@ def _extract_iocs(writer: _Writer, artifact_id: int, payload: dict) -> dict[str,
                 writer.link(artifact_id, entity_id, "mentioned_ioc", {"field": key})
     return ids
 
-def _save_eml(writer: _Writer, eml: dict, raw_eml_path: str | Path | None = None) -> list[int]:
+def _save_eml(writer: _Writer, eml: dict, raw_eml_path: str | Path | None = None,
+              raw_eml_bytes: bytes | None = None) -> list[int]:
     artifact_id = writer.artifact("eml_analysis", eml.get("source", {}).get("filename", "message.eml"),
                                   eml, eml.get("analyzed_at"))
-    if raw_eml_path:
+    if raw_eml_bytes is None and raw_eml_path:
         source_path = Path(raw_eml_path)
         if source_path.is_file():
-            raw_bytes = source_path.read_bytes()
-            digest = hashlib.sha256(raw_bytes).hexdigest()
-            expected = eml.get("source", {}).get("sha256")
-            if expected and digest == expected:
-                writer.conn.execute(
-                    "INSERT OR IGNORE INTO artifact_blobs(artifact_id,media_type,sha256,content) VALUES(?,?,?,?)",
-                    (artifact_id, "message/rfc822", digest, sqlite3.Binary(raw_bytes)))
+            raw_eml_bytes = source_path.read_bytes()
+    if raw_eml_bytes is not None:
+        digest = hashlib.sha256(raw_eml_bytes).hexdigest()
+        expected = eml.get("source", {}).get("sha256")
+        if expected and digest == expected:
+            writer.conn.execute(
+                "INSERT OR IGNORE INTO artifact_blobs(artifact_id,media_type,sha256,content) VALUES(?,?,?,?)",
+                (artifact_id, "message/rfc822", digest, sqlite3.Binary(raw_eml_bytes)))
     ids = _extract_iocs(writer, artifact_id, eml)
     message = eml.get("message", {})
     msg_id = writer.entity("message_id", message.get("message_id"))
@@ -367,7 +369,8 @@ def _save_network(writer: _Writer, network: dict) -> list[int]:
     return artifact_ids
 
 def save_case_report(report: dict, path: str | Path | None = None,
-                     raw_eml_path: str | Path | None = None) -> dict:
+                     raw_eml_path: str | Path | None = None,
+                     raw_eml_bytes: bytes | None = None) -> dict:
     """Persist a report snapshot, raw artifacts, entities, observations and graph relations."""
     if not isinstance(report, dict) or not report.get("case_id"):
         raise ValueError("Отчёт должен быть объектом с case_id.")
@@ -403,7 +406,7 @@ def save_case_report(report: dict, path: str | Path | None = None,
             evidence = report.get("evidence", {})
             eml = evidence.get("eml") or {}
             if eml:
-                artifact_ids.extend(_save_eml(writer, eml, raw_eml_path))
+                artifact_ids.extend(_save_eml(writer, eml, raw_eml_path, raw_eml_bytes))
             vt = evidence.get("virustotal") or {}
             if vt:
                 artifact_ids.extend(_save_vt(writer, vt))
