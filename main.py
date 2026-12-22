@@ -13,7 +13,6 @@ from urllib.parse import urlsplit
 from eml_analyzer import analyze_eml
 from case_summary import build_case_summary, render_markdown, load_json_artifact
 from network_intel import collect_network_intelligence
-from case_database import save_case_report, get_case_overview, get_case_graph, default_database_path
 from graph_view import CaseGraphDialog
 
 import requests
@@ -44,9 +43,16 @@ def load_api_key():
     return str(load_config().get("api_key", ""))
 
 
-def save_settings(api_key, proxy_enabled, proxy_url):
+def save_settings(api_key, proxy_enabled, proxy_url, server_url=None,
+                  server_username=None, server_password=None):
     config = load_config()
     config.update({"api_key": api_key, "proxy_enabled": bool(proxy_enabled), "proxy_url": proxy_url.strip()})
+    if server_url is not None:
+        config["server_url"] = server_url.strip().rstrip("/")
+    if server_username is not None:
+        config["server_username"] = server_username.strip()
+    if server_password is not None:
+        config["server_password"] = server_password
     CONFIG_PATH.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
     try:
         os.chmod(CONFIG_PATH, 0o600)
@@ -75,6 +81,51 @@ def validate_proxy_url(proxy_url):
 def url_id(url):
     return base64.urlsafe_b64encode(url.encode("utf-8")).decode("ascii").strip("=")
 
+
+
+
+class InvestigationServerClient:
+    """Authenticated HTTP client for the central investigation server."""
+
+    def __init__(self, base_url, username, password):
+        base_url = base_url.strip().rstrip("/")
+        parsed = urlsplit(base_url)
+        if parsed.scheme not in {"https", "http"} or not parsed.hostname:
+            raise ValueError("Укажите URL сервера, например https://investigations.example.net")
+        if parsed.scheme != "https" and parsed.hostname not in {"127.0.0.1", "localhost", "::1"}:
+            raise ValueError("Для удалённого сервера требуется HTTPS.")
+        if not username or not password:
+            raise ValueError("Укажите логин и пароль сервера расследований.")
+        self.base_url = base_url
+        self.session = requests.Session()
+        self.session.auth = (username, password)
+        self.session.headers.update({"Accept": "application/json"})
+
+    def request(self, method, path, **kwargs):
+        response = self.session.request(method, self.base_url + path, timeout=(10, 90), **kwargs)
+        if response.status_code == 401:
+            raise RuntimeError("Сервер отклонил логин/пароль (HTTP 401).")
+        if response.status_code == 403:
+            raise RuntimeError("Доступ к операции запрещён (HTTP 403).")
+        if response.status_code >= 400:
+            try:
+                detail = response.json().get("error", response.text)
+            except ValueError:
+                detail = response.text
+            raise RuntimeError(f"Сервер вернул HTTP {response.status_code}: {detail}")
+        return response.json()
+
+    def import_report(self, report, raw_eml_bytes=None):
+        payload = {"report": report}
+        if raw_eml_bytes is not None:
+            payload["raw_eml_base64"] = base64.b64encode(raw_eml_bytes).decode("ascii")
+        return self.request("POST", "/api/cases", json=payload)
+
+    def case_overview(self, case_id):
+        return self.request("GET", "/api/cases/" + requests.utils.quote(case_id, safe=""))
+
+    def case_graph(self, case_id):
+        return self.request("GET", "/api/cases/" + requests.utils.quote(case_id, safe="") + "/graph")
 
 class VTClient:
     def __init__(self, api_key, proxy_url=None):
@@ -222,6 +273,24 @@ class MainWindow(QMainWindow):
         proxy_hint.setWordWrap(True)
         proxy_hint.setStyleSheet("color: #b0b0b0; padding-left: 4px;")
         layout.addWidget(proxy_hint)
+
+        server_row = QHBoxLayout()
+        server_row.addWidget(QLabel("Investigation Server:"))
+        self.server_url_edit = QLineEdit(str(config.get("server_url", "")))
+        self.server_url_edit.setPlaceholderText("https://investigations.example.net")
+        server_row.addWidget(self.server_url_edit, 2)
+        self.server_username_edit = QLineEdit(str(config.get("server_username", "")))
+        self.server_username_edit.setPlaceholderText("Логин")
+        server_row.addWidget(self.server_username_edit, 1)
+        self.server_password_edit = QLineEdit(str(config.get("server_password", "")))
+        self.server_password_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.server_password_edit.setPlaceholderText("Пароль")
+        server_row.addWidget(self.server_password_edit, 1)
+        layout.addLayout(server_row)
+        server_hint = QLabel("Desktop передаёт отчёты серверу по HTTPS. SQLite находится только на сервере.")
+        server_hint.setWordWrap(True)
+        server_hint.setStyleSheet("color: #b0b0b0; padding-left: 4px;")
+        layout.addWidget(server_hint)
 
         self.tabs = QTabWidget()
         layout.addWidget(self.tabs)
@@ -491,27 +560,29 @@ class MainWindow(QMainWindow):
         if not self.case_summary:
             return
         try:
-            result = save_case_report(self.case_summary, raw_eml_path=self.eml_path)
-            status = "уже сохранён (дубликат снимка)" if result.get("already_saved") else "сохранён"
+            client = self.investigation_server()
+            raw_eml = Path(self.eml_path).read_bytes() if self.eml_path and Path(self.eml_path).is_file() else None
+            result = client.import_report(self.case_summary, raw_eml)
+            status = "уже был принят (идемпотентный повтор)" if result.get("already_saved") else "передан и сохранён"
             self.case_status.setText(
                 f"Отчёт {result['case_id']} {status}. Ревизия: {result['revision']}. "
-                f"Артефактов: {result.get('artifact_count', 0)}. БД: {result['database']}"
+                f"Артефактов: {result.get('artifact_count', 0)}. Сервер: {client.base_url}"
             )
             self.log.append(
-                f"SQLite: case={result['case_id']} revision={result['revision']} "
-                f"snapshot={result['snapshot_id']} already_saved={result.get('already_saved')}"
+                f"Server API: case={result['case_id']} revision={result['revision']} "
+                f"snapshot={result.get('snapshot_id')} already_saved={result.get('already_saved')}"
             )
             QMessageBox.information(
-                self, "Сохранение в БД",
+                self, "Сохранение на сервере",
                 f"Отчёт: {result['case_id']}\nРевизия: {result['revision']}\n"
-                f"Артефактов: {result.get('artifact_count', 0)}\nБаза: {result['database']}"
+                f"Артефактов: {result.get('artifact_count', 0)}\nСервер: {client.base_url}"
             )
         except Exception as exc:
-            QMessageBox.critical(self, "Ошибка SQLite", str(exc))
+            QMessageBox.critical(self, "Ошибка сервера расследований", str(exc))
 
     def show_case_graph(self):
         try:
-            graph = get_case_graph("IR-2026-001")
+            graph = self.investigation_server().case_graph("IR-2026-001")
             if not graph.get("found"):
                 QMessageBox.information(
                     self, "Граф расследования",
@@ -528,11 +599,12 @@ class MainWindow(QMainWindow):
 
     def show_database_status(self):
         try:
-            result = get_case_overview("IR-2026-001")
+            client = self.investigation_server()
+            result = client.case_overview("IR-2026-001")
             if not result.get("found"):
                 QMessageBox.information(
                     self, "База расследований",
-                    f"Записей по IR-2026-001 пока нет.\nПуть: {default_database_path()}"
+                    f"Записей по IR-2026-001 на сервере пока нет.\nСервер: {client.base_url}"
                 )
                 return
             counts = result["counts"]
@@ -546,10 +618,16 @@ class MainWindow(QMainWindow):
                 f"Связей: {counts.get('entity_relations', 0)}\n"
                 f"Наблюдений: {counts.get('observations', 0)}\n"
                 f"Последняя ревизия: {latest.get('revision', '—')}\n"
-                f"База: {default_database_path()}"
+                f"Сервер: {client.base_url}"
             )
         except Exception as exc:
             QMessageBox.critical(self, "Ошибка SQLite", str(exc))
+
+    def investigation_server(self):
+        return InvestigationServerClient(
+            self.server_url_edit.text(), self.server_username_edit.text(),
+            self.server_password_edit.text()
+        )
 
     def save_key(self):
         key = self.key_edit.text().strip()
@@ -558,7 +636,17 @@ class MainWindow(QMainWindow):
             return
         try:
             proxy_url = validate_proxy_url(self.proxy_edit.text()) if self.proxy_enabled.isChecked() else self.proxy_edit.text().strip()
-            save_settings(key, self.proxy_enabled.isChecked(), proxy_url)
+            server_url = self.server_url_edit.text().strip()
+            if server_url:
+                parsed_server = urlsplit(server_url)
+                if parsed_server.scheme not in {"https", "http"} or not parsed_server.hostname:
+                    raise ValueError("Некорректный URL Investigation Server.")
+                if parsed_server.scheme != "https" and parsed_server.hostname not in {"127.0.0.1", "localhost", "::1"}:
+                    raise ValueError("Для удалённого сервера требуется HTTPS.")
+            save_settings(
+                key, self.proxy_enabled.isChecked(), proxy_url,
+                server_url, self.server_username_edit.text(), self.server_password_edit.text()
+            )
         except ValueError as exc:
             QMessageBox.warning(self, "Некорректный прокси", str(exc))
             return
