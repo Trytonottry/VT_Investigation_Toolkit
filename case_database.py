@@ -450,10 +450,17 @@ def get_case_graph(case_key: str, path: str | Path | None = None) -> dict:
         node_rows = conn.execute(
             """SELECT DISTINCT e.id, e.entity_type, e.value
                FROM entities e
-               JOIN artifact_entities ae ON ae.entity_id=e.id
-               JOIN case_artifacts ca ON ca.artifact_id=ae.artifact_id
-               WHERE ca.case_id=?
-               ORDER BY e.entity_type, e.value""", (case_id,)
+               WHERE EXISTS (
+                   SELECT 1 FROM artifact_entities ae
+                   JOIN case_artifacts ca ON ca.artifact_id=ae.artifact_id
+                   WHERE ae.entity_id=e.id AND ca.case_id=?
+               ) OR EXISTS (
+                   SELECT 1 FROM entity_relations r
+                   JOIN case_artifacts ca ON ca.artifact_id=r.artifact_id
+                   WHERE ca.case_id=? AND
+                         (r.source_entity_id=e.id OR r.target_entity_id=e.id)
+               )
+               ORDER BY e.entity_type, e.value""", (case_id, case_id)
         ).fetchall()
         edge_rows = conn.execute(
             """SELECT r.id, r.source_entity_id, r.relation_type, r.target_entity_id,
