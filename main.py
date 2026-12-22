@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 from eml_analyzer import analyze_eml
 from case_summary import build_case_summary, render_markdown, load_json_artifact
 from network_intel import collect_network_intelligence
+from case_database import save_case_report, get_case_overview, default_database_path
 
 import requests
 from PyQt6.QtCore import QThread, pyqtSignal, Qt
@@ -303,6 +304,12 @@ class MainWindow(QMainWindow):
         export_summary_md_btn = QPushButton("Экспорт сводки Markdown")
         export_summary_md_btn.clicked.connect(self.export_summary_markdown)
         case_buttons.addWidget(export_summary_md_btn)
+        save_db_btn = QPushButton("Сохранить в БД")
+        save_db_btn.clicked.connect(self.save_case_to_database)
+        case_buttons.addWidget(save_db_btn)
+        db_status_btn = QPushButton("Состояние БД")
+        db_status_btn.clicked.connect(self.show_database_status)
+        case_buttons.addWidget(db_status_btn)
         case_layout.addLayout(case_buttons)
         self.case_status = QLabel("EML анализируется локально. Сетевой модуль обращается только к публичным DNS/RDAP/RIPEstat API, не к исследуемым сайтам.")
         self.case_status.setWordWrap(True)
@@ -468,6 +475,55 @@ class MainWindow(QMainWindow):
         if path:
             Path(path).write_text(render_markdown(self.case_summary), encoding="utf-8")
             QMessageBox.information(self, "Экспорт", f"Сохранено: {path}")
+
+    def save_case_to_database(self):
+        if not self.case_summary:
+            self.build_summary()
+        if not self.case_summary:
+            return
+        try:
+            result = save_case_report(self.case_summary)
+            status = "уже сохранён (дубликат снимка)" if result.get("already_saved") else "сохранён"
+            self.case_status.setText(
+                f"Отчёт {result['case_id']} {status}. Ревизия: {result['revision']}. "
+                f"Артефактов: {result.get('artifact_count', 0)}. БД: {result['database']}"
+            )
+            self.log.append(
+                f"SQLite: case={result['case_id']} revision={result['revision']} "
+                f"snapshot={result['snapshot_id']} already_saved={result.get('already_saved')}"
+            )
+            QMessageBox.information(
+                self, "Сохранение в БД",
+                f"Отчёт: {result['case_id']}\nРевизия: {result['revision']}\n"
+                f"Артефактов: {result.get('artifact_count', 0)}\nБаза: {result['database']}"
+            )
+        except Exception as exc:
+            QMessageBox.critical(self, "Ошибка SQLite", str(exc))
+
+    def show_database_status(self):
+        try:
+            result = get_case_overview("IR-2026-001")
+            if not result.get("found"):
+                QMessageBox.information(
+                    self, "База расследований",
+                    f"Записей по IR-2026-001 пока нет.\nПуть: {default_database_path()}"
+                )
+                return
+            counts = result["counts"]
+            latest = result.get("latest_snapshot") or {}
+            QMessageBox.information(
+                self, "База расследований",
+                f"Кейс: {result['case_id']}\n"
+                f"Снимков отчёта: {counts.get('report_snapshots', 0)}\n"
+                f"Артефактов: {counts.get('case_artifacts', 0)}\n"
+                f"Сущностей: {counts.get('entities', 0)}\n"
+                f"Связей: {counts.get('entity_relations', 0)}\n"
+                f"Наблюдений: {counts.get('observations', 0)}\n"
+                f"Последняя ревизия: {latest.get('revision', '—')}\n"
+                f"База: {default_database_path()}"
+            )
+        except Exception as exc:
+            QMessageBox.critical(self, "Ошибка SQLite", str(exc))
 
     def save_key(self):
         key = self.key_edit.text().strip()
