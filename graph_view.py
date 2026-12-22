@@ -5,7 +5,7 @@ import json
 import math
 
 from PyQt6.QtCore import QPointF, Qt
-from PyQt6.QtGui import QBrush, QColor, QPen, QPolygonF
+from PyQt6.QtGui import QBrush, QColor, QPen, QPolygonF, QPainter
 from PyQt6.QtWidgets import (
     QDialog, QGraphicsEllipseItem, QGraphicsLineItem, QGraphicsPolygonItem,
     QGraphicsScene, QGraphicsTextItem, QGraphicsView, QLabel, QTextEdit,
@@ -50,7 +50,7 @@ class CaseGraphDialog(QDialog):
         splitter = QSplitter(Qt.Orientation.Horizontal)
         self.scene = QGraphicsScene(self)
         self.view = QGraphicsView(self.scene)
-        self.view.setRenderHint(self.view.renderHints())
+        self.view.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         self.view.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
         self.view.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.BoundingRectViewportUpdate)
         splitter.addWidget(self.view)
