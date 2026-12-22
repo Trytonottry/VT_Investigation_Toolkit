@@ -582,7 +582,8 @@ class MainWindow(QMainWindow):
 
     def show_case_graph(self):
         try:
-            graph = self.investigation_server().case_graph("IR-2026-001")
+            case_id = (self.case_summary or {}).get("case_id", "IR-2026-001")
+            graph = self.investigation_server().case_graph(case_id)
             if not graph.get("found"):
                 QMessageBox.information(
                     self, "Граф расследования",
@@ -600,7 +601,8 @@ class MainWindow(QMainWindow):
     def show_database_status(self):
         try:
             client = self.investigation_server()
-            result = client.case_overview("IR-2026-001")
+            case_id = (self.case_summary or {}).get("case_id", "IR-2026-001")
+            result = client.case_overview(case_id)
             if not result.get("found"):
                 QMessageBox.information(
                     self, "База расследований",
@@ -631,12 +633,13 @@ class MainWindow(QMainWindow):
 
     def save_key(self):
         key = self.key_edit.text().strip()
-        if not key:
-            QMessageBox.warning(self, "Нет ключа", "Введите API-ключ.")
+        server_url_value = self.server_url_edit.text().strip()
+        if not key and not server_url_value:
+            QMessageBox.warning(self, "Нет настроек", "Введите VirusTotal API key или настройте Investigation Server.")
             return
         try:
             proxy_url = validate_proxy_url(self.proxy_edit.text()) if self.proxy_enabled.isChecked() else self.proxy_edit.text().strip()
-            server_url = self.server_url_edit.text().strip()
+            server_url = server_url_value
             if server_url:
                 parsed_server = urlsplit(server_url)
                 if parsed_server.scheme not in {"https", "http"} or not parsed_server.hostname:
