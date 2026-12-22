@@ -103,7 +103,15 @@ def _domain_intel(session, domain):
     return result
 
 def _ip_intel(session, ip):
-    result = {"ip": ip, "ripe_stat": None, "errors": []}
+    result = {"ip": ip, "ptr": [], "ripe_stat": None, "errors": []}
+    try:
+        reverse_name = ipaddress.ip_address(ip).reverse_pointer
+        ptr_data = _get_json(session, "https://dns.google/resolve",
+                             {"name": reverse_name, "type": "PTR", "do": "true"})
+        result["ptr"] = [answer.get("data", "").rstrip(".")
+                         for answer in ptr_data.get("Answer", []) if answer.get("data")]
+    except Exception as exc:
+        result["errors"].append({"source": "Google DNS PTR", "error": str(exc)})
     try:
         data = _get_json(session, "https://stat.ripe.net/data/network-info/data.json",
                          {"resource": ip}).get("data", {})
