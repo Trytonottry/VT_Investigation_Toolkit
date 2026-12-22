@@ -6,6 +6,9 @@ from case_database import (
     get_case_graph, get_case_overview, get_case_report,
     get_cross_case_overlaps, list_cases, save_case_report,
 )
+from web_app import _authorized
+import base64
+import os
 
 
 def patient_report(case_id="IR-2026-001", extra_domain=None):
@@ -104,6 +107,29 @@ class WebDatabaseApiTests(unittest.TestCase):
         self.assertFalse(get_case_graph("missing", path=self.db)["found"])
         self.assertFalse(get_case_overview("missing", path=self.db)["found"])
         self.assertFalse(get_case_report("missing", path=self.db)["found"])
+
+    def test_basic_auth_requires_matching_configured_credentials(self):
+        old_user = os.environ.get("VT_WEB_USERNAME")
+        old_password = os.environ.get("VT_WEB_PASSWORD")
+        try:
+            os.environ["VT_WEB_USERNAME"] = "analyst"
+            os.environ["VT_WEB_PASSWORD"] = "long-secret"
+            valid = "Basic " + base64.b64encode(b"analyst:long-secret").decode()
+            invalid = "Basic " + base64.b64encode(b"analyst:wrong").decode()
+            self.assertTrue(_authorized({"Authorization": valid}))
+            self.assertFalse(_authorized({"Authorization": invalid}))
+            self.assertFalse(_authorized({}))
+            os.environ.pop("VT_WEB_PASSWORD")
+            self.assertFalse(_authorized({"Authorization": valid}))
+        finally:
+            if old_user is None:
+                os.environ.pop("VT_WEB_USERNAME", None)
+            else:
+                os.environ["VT_WEB_USERNAME"] = old_user
+            if old_password is None:
+                os.environ.pop("VT_WEB_PASSWORD", None)
+            else:
+                os.environ["VT_WEB_PASSWORD"] = old_password
 
 
 if __name__ == "__main__":
