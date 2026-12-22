@@ -135,7 +135,7 @@ API key и настройки прокси хранятся в `~/.vt_investigat
 - `observations` — DNS-ответы, SMTP Received, VT detection stats, RDAP и другие наблюдения;
 - `snapshot_artifacts` — состав артефактов каждой версии отчёта.
 
-Примеры типов связей: `url_host_domain`, `dns_resolves_to`, `dns_uses_nameserver`, `registered_with`, `origin_asn`, `reverse_dns_ptr`, `virustotal:resolutions`.
+Примеры типов связей: `url_host_domain`, `email_domain`, `dns_resolves_to`, `dns_uses_nameserver`, `uses_dns_provider` (эвристическая связь с confidence=`inferred`), `registered_with`, `origin_asn`, `announced_by`, `reverse_dns_ptr`, `virustotal:resolutions`.
 
 Повторное сохранение идентичного отчёта идемпотентно. Изменённый отчёт создаёт следующую ревизию, предыдущая сохраняется. Включены внешние ключи, WAL и индексы. Каталог БД на POSIX-системах создаётся с правами `0700`, файл БД — `0600`; исходный EML не сохраняется в BLOB, если его SHA-256 не совпадает с результатом локального анализа. Кнопка **«Состояние БД»** показывает число ревизий, артефактов, сущностей, связей и наблюдений.
 
