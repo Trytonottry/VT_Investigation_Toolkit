@@ -431,7 +431,7 @@ class MainWindow(QMainWindow):
         self.log.append("Получены результаты DNS/RDAP/RIPEstat.")
 
     def build_summary(self):
-        if not self.eml_results and not self.last_results and not self.osint_artifacts:
+        if not self.eml_results and not self.last_results and not self.network_results and not self.osint_artifacts:
             QMessageBox.information(self, "Нет данных", "Сначала проанализируйте EML, выполните VT-анализ или импортируйте JSON-артефакты.")
             return
         self.case_summary = build_case_summary(
