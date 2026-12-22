@@ -5,7 +5,7 @@ from pathlib import Path
 from eml_analyzer import analyze_eml
 from case_summary import build_case_summary, render_markdown
 from network_intel import _normal_domain, _provider, _valid_ip
-from case_database import save_case_report, get_case_overview
+from case_database import save_case_report, get_case_overview, get_case_graph
 import sqlite3
 
 
@@ -144,6 +144,74 @@ class CaseDatabaseTests(unittest.TestCase):
                 self.assertGreater(conn.execute("SELECT COUNT(*) FROM report_snapshots").fetchone()[0], 1)
             finally:
                 conn.close()
+
+
+    def test_case_graph_for_ir_2026_001_patient_fixture(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "patient.sqlite3"
+            report = {
+                "case_id": "IR-2026-001",
+                "generated_at": "2026-12-22T10:00:00Z",
+                "iocs": {
+                    "domains": ["genproc-epp.ru", "order6825829.rest"],
+                    "urls": ["https://order6825829.rest/pay197463620"],
+                    "ipv4_addresses": ["95.163.244.138", "2.26.188.72"],
+                    "sha256": [], "email_addresses": ["info@genproc-epp.ru"]
+                },
+                "timeline": [], "findings": [],
+                "evidence": {
+                    "eml": {
+                        "source": {"filename": "patient.eml", "sha256": "b" * 64},
+                        "message": {"message_id": "<patient@example>"},
+                        "addresses": {"from": [{"address": "info@genproc-epp.ru", "name": "Notice"}]},
+                        "received_chain": [], "attachments": [],
+                        "urls": ["https://order6825829.rest/pay197463620"],
+                        "domains": ["genproc-epp.ru", "order6825829.rest"],
+                        "ipv4_addresses": []
+                    },
+                    "virustotal": {}, "osint_artifacts": []
+                },
+                "network_intelligence": {
+                    "collected_at": "2026-12-22T10:00:00Z",
+                    "domains": [
+                        {"domain": "genproc-epp.ru", "dns_provider_hint": "REG.RU",
+                         "dns": {"A": {"answers": [{"data": "95.163.244.138"}]},
+                                 "NS": {"answers": [{"data": "ns1.reg.ru"}, {"data": "ns2.reg.ru"}]},
+                                 "MX": {"answers": [{"data": "10 emx.mail.ru"}]}},
+                         "rdap": {}},
+                        {"domain": "order6825829.rest", "dns_provider_hint": "Cloudflare",
+                         "dns": {"A": {"answers": [{"data": "2.26.188.72"}]},
+                                 "NS": {"answers": [{"data": "davina.ns.cloudflare.com"},
+                                                    {"data": "kaiser.ns.cloudflare.com"}]}},
+                         "rdap": {"registrar": "Registrar.eu",
+                                  "nameservers": ["davina.ns.cloudflare.com",
+                                                  "kaiser.ns.cloudflare.com"]}}
+                    ],
+                    "ips": [
+                        {"ip": "95.163.244.138", "ripe_stat": {"prefix": "95.163.244.0/24"},
+                         "asn_details": [{"asn": 197695}]},
+                        {"ip": "2.26.188.72", "ripe_stat": {"prefix": "2.26.188.0/24"},
+                         "asn_details": [{"asn": 218198}]}
+                    ]
+                }
+            }
+            save_case_report(report, db_path)
+            graph = get_case_graph("IR-2026-001", db_path)
+
+        self.assertTrue(graph["found"])
+        entities = {(node["entity_type"], node["value"]) for node in graph["nodes"]}
+        self.assertIn(("domain", "order6825829.rest"), entities)
+        self.assertIn(("ip", "2.26.188.72"), entities)
+        self.assertIn(("asn", "AS218198"), entities)
+        relations = {
+            (edge["relation_type"], edge["confidence"])
+            for edge in graph["edges"]
+        }
+        self.assertIn(("url_host_domain", "observed"), relations)
+        self.assertIn(("dns_resolves_to", "observed"), relations)
+        self.assertIn(("origin_asn", "observed"), relations)
+        self.assertIn(("uses_dns_provider", "inferred"), relations)
+        self.assertGreaterEqual(len(graph["nodes"]), 12)
 
 
 class EMLAnalyzerTests(unittest.TestCase):
